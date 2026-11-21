@@ -108,6 +108,20 @@ body::-webkit-scrollbar-thumb:hover {
   }
 }
 
+/* Disable text selection and long-press menu on mobile */
+* {
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+  user-select: none;
+}
+
+/* Allow text selection only on inputs and textareas */
+input, textarea, [contenteditable="true"] {
+  -webkit-user-select: text;
+  -webkit-touch-callout: default;
+  user-select: text;
+}
+
 @media print {
   .no-print {
     display: none !important;

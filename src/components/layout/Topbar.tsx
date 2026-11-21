@@ -294,6 +294,9 @@ export function Topbar({
             <Calendar className="w-3.5 h-3.5 text-[#2878C8]" />
             <span>{getTodayArabicDate()}</span>
           </div>
+          <div className="hidden xl:flex items-center px-3 py-1.5 rounded-lg bg-[#2878C8]/10 text-xs font-bold text-[#2878C8]">
+            v1.0.1 · تحديث تلقائي
+          </div>
 
           {/* Notifications */}
           <div ref={notifRef} className="relative">

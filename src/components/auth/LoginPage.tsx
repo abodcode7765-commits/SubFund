@@ -123,7 +123,7 @@ export function LoginPage({
           <div className="w-full max-w-md lg:max-w-sm flex flex-col gap-5 text-[#172B45]">
             <div>
               <h2 className="text-xl sm:text-2xl font-bold leading-snug text-[#123B70]">
-                إدارة مالية عائلية منظمة وشفافة
+                إدارة مالية عائلية منظمة و شفافيه
               </h2>
               <p className="mt-2.5 text-xs sm:text-sm text-[#748399] leading-relaxed">
                 منصة إدارية متكاملة لمتابعة اشتراكات الأعضاء السنوية والشهرية، تنظيم المجموعات،
