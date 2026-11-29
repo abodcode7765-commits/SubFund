@@ -12,10 +12,27 @@
   to = "/.netlify/functions/:splat"
   status = 200
 
-# SPA Fallback - MUST be last
+# SPA Fallback - Exclude static assets
 [[redirects]]
   from = "/*"
   to = "/index.html"
+  status = 200
+  conditions = {Role = ["admin", "user"]}
+
+# Static files should not be redirected
+[[redirects]]
+  from = "/manifest.json"
+  to = "/manifest.json"
+  status = 200
+
+[[redirects]]
+  from = "/favicon.svg"
+  to = "/favicon.svg"
+  status = 200
+
+[[redirects]]
+  from = "/favicon.ico"
+  to = "/favicon.ico"
   status = 200
 
 [dev]
