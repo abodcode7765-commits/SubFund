@@ -7,7 +7,7 @@
   node_bundler = "esbuild"
   external_node_modules = ["@firebase/app", "@firebase/auth", "@firebase/firestore", "firebase-admin"]
 
-# Static files - served directly (no redirect needed)
+# Static files - served directly from dist/
 [[headers]]
   for = "/manifest.json"
   [headers.values]
