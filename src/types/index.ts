@@ -10,7 +10,9 @@ export type PageId =
   | 'expenses'
   | 'reports'
   | 'users'
-  | 'settings';
+  | 'settings'
+  | 'audit-logs'
+  | 'cash-transactions';
 
 export type SubscriptionStatus = 'مسدد' | 'متأخر' | 'مسدد جزئياً';
 export type MonthCellStatus = 'paid' | 'overdue' | 'partial' | 'upcoming';
@@ -28,6 +30,14 @@ export interface Member {
   memberStatus: MemberStatus;
   subscriptionStatus: SubscriptionStatus;
   phone?: string;
+}
+
+export interface MemberDirectoryEntry {
+  id: string;
+  name: string;
+  groupId: string;
+  groupName: string;
+  memberStatus: 'نشط' | 'موقوف';
 }
 
 export interface Group {
@@ -53,8 +63,8 @@ export interface MemberYearSubscription {
   year: number;
   foundingStatus: 'paid' | 'overdue' | 'partial';
   foundingPaidAmount: number;
-  months: MonthCellStatus[]; // 12 items
-  monthPaidAmounts?: number[]; // Exact SAR paid per month (0..monthlyFee)
+  months: MonthCellStatus[];
+  monthPaidAmounts?: number[];
 }
 
 export type PaymentMethod = 'تحويل بنكي' | 'نقدي' | 'شيك';
@@ -78,6 +88,8 @@ export interface PaymentRecord {
   date: string;
   status: PaymentStatus;
   notes: string;
+  idempotencyKey?: string;
+  createdAt?: string;
 }
 
 export type QittaParticipantStatus = 'سدد كامل المبلغ' | 'دفع جزئياً' | 'لم يدفع';
@@ -117,6 +129,7 @@ export interface MarriageAid {
   disbursementDate: string;
   status: MarriageAidStatus;
   notes: string;
+  cashTransactionId?: string;
 }
 
 export type ExpenseCategory =
@@ -139,6 +152,7 @@ export interface Expense {
   date: string;
   recordedBy: string;
   notes: string;
+  cashTransactionId?: string;
 }
 
 export type UserRole = 'مدير الصندوق' | 'رئيس المجموعة' | 'مسؤول القطات';
@@ -153,6 +167,19 @@ export interface SystemUser {
   permissions: PageId[];
   status: 'نشط' | 'معطل';
   createdAt: string;
+  password?: string;
+}
+
+export interface SessionUser {
+  uid: string;
+  name: string;
+  username: string;
+  role: UserRole;
+  groupId: string | null;
+  groupName: string;
+  permissions: PageId[];
+  status: 'نشط' | 'معطل';
+  mustChangePassword?: boolean;
 }
 
 export interface FundSettings {
@@ -179,6 +206,104 @@ export type ReportType =
   | 'expenses'
   | 'qittat'
   | 'marriage-aid';
+
+export type CashTransactionDirection = 'income' | 'expense';
+export type CashTransactionCategory = 'general_expense' | 'marriage_aid' | 'subscription' | 'qitta' | 'other';
+
+export interface CashTransaction {
+  id: string;
+  direction: CashTransactionDirection;
+  category: CashTransactionCategory;
+  amount: number;
+  amountHalalas: number;
+  date: string;
+  year: number;
+  memberId?: string;
+  memberName?: string;
+  groupId?: string;
+  groupName?: string;
+  sourceType: CashTransactionCategory;
+  sourceId: string;
+  description?: string;
+  notes?: string;
+  recordedBy?: string;
+  idempotencyKey: string;
+  createdAt: any;
+}
+
+export interface AuditLog {
+  id: string;
+  action: string;
+  performedByUid: string;
+  performedByName: string;
+  performedByRole: string;
+  targetUserId?: string;
+  targetEntityType?: string;
+  targetEntityId?: string;
+  details: Record<string, any>;
+  timestamp: Date;
+}
+
+export type NotificationType =
+  | 'payment'
+  | 'expense'
+  | 'qitta_created'
+  | 'qitta_payment'
+  | 'qitta_completed'
+  | 'marriage_aid_created'
+  | 'marriage_aid_due'
+  | 'marriage_aid_disbursed'
+  | 'member_created'
+  | 'member_archived'
+  | 'member_restored'
+  | 'member_group_changed'
+  | 'group_created'
+  | 'group_leader_changed'
+  | 'overdue_reminder'
+  | 'subscription_reminder'
+  | 'settings_changed';
+
+export type NotificationPriority = 'low' | 'normal' | 'high' | 'urgent';
+
+export interface Notification {
+  id: string;
+  recipientUserId: string;
+  type: NotificationType;
+  priority: NotificationPriority;
+  title: string;
+  description: string;
+  entityType: string;
+  entityId: string;
+  createdAt: Date;
+  read: boolean;
+  readAt?: Date;
+  dedupeKey: string;
+  actionUrl?: string;
+  metadata?: Record<string, any>;
+}
+
+export type DueType = 'founding' | 'monthly';
+
+export interface Due {
+  id: string;
+  memberId: string;
+  memberName: string;
+  nationalId: string;
+  groupId: string;
+  groupName: string;
+  year: number;
+  type: DueType;
+  monthKey?: number;
+  amountDue: number;
+  amountPaid: number;
+  amountRemaining: number;
+  amountDueHalalas: number;
+  amountPaidHalalas: number;
+  amountRemainingHalalas: number;
+  status: 'paid' | 'overdue' | 'partial' | 'upcoming';
+  createdAt: string;
+  updatedAt: string;
+}
 
 export interface ReportFilterDTO {
   reportType: ReportType;

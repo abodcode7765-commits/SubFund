@@ -16,6 +16,7 @@ import {
   PaymentRecord,
   SystemUser,
   YearConfig,
+  CashTransaction,
 } from '../types';
 import { Modal, PageHeader, StatCard } from '../components/ui/SharedUI';
 import { ExpenseCategoryChart } from '../components/charts/DashboardCharts';
@@ -41,6 +42,7 @@ const CATEGORIES: ExpenseCategory[] = [
 export function ExpensesPage({
   expenses,
   payments,
+  cashTransactions,
   yearConfigs,
   currentUser,
   onAddExpense,
@@ -48,6 +50,7 @@ export function ExpensesPage({
 }: {
   expenses: Expense[];
   payments: PaymentRecord[];
+  cashTransactions: CashTransaction[];
   yearConfigs: YearConfig[];
   currentUser: SystemUser;
   onAddExpense: (
@@ -76,16 +79,26 @@ export function ExpensesPage({
   const [notes, setNotes] = useState('');
   const [formError, setFormError] = useState('');
 
-  // Real total fund revenue & expenses computed across actual records
+  // Real total fund revenue & expenses computed from cash transactions
   const totalRevenue = useMemo(
     () => fromHalalas(payments.reduce((acc, p) => acc + toHalalas(p.amount), 0)),
     [payments]
+  );
+  const totalExpensesFromCash = useMemo(
+    () => {
+      const expenseTransactions = cashTransactions.filter(
+        (tx) => tx.category === 'general_expense' || tx.category === 'marriage_aid'
+      ) as CashTransaction[];
+      return addCurrency(...expenseTransactions.map((tx) => tx.amount));
+    },
+    [cashTransactions]
   );
   const totalExpensesAll = useMemo(
     () => addCurrency(...expenses.map((e) => e.amount)),
     [expenses]
   );
-  const currentFundBalance = subtractCurrency(totalRevenue, totalExpensesAll);
+  // Use cash transactions for actual balance (single source of truth)
+  const currentFundBalance = subtractCurrency(totalRevenue, totalExpensesFromCash);
 
   const currentMonthPrefix = getTodayIsoDate().slice(0, 7);
   const currentMonthIdx = Number(currentMonthPrefix.slice(5, 7)) - 1;

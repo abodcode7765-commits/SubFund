@@ -108,6 +108,16 @@ body::-webkit-scrollbar-thumb:hover {
   }
 }
 
+/* Hide scrollbar for horizontal nav */
+.scrollbar-hide {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+.scrollbar-hide::-webkit-scrollbar {
+  display: none;
+}
+
 /* Disable text selection and long-press menu on mobile */
 * {
   -webkit-user-select: none;

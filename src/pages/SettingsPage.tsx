@@ -9,10 +9,33 @@ import {
   ShieldCheck,
   AlertCircle,
   Info,
+  Loader2,
+  Database,
+  Download,
+  Upload,
+  Key,
+  Eye,
+  EyeOff,
+  CheckCircle2,
+  XCircle,
+  RotateCcw,
+  Trash2,
 } from 'lucide-react';
 import { FundSettings, Group, PageId, SystemUser, YearConfig } from '../types';
-import { PageHeader } from '../components/ui/SharedUI';
+import { PageHeader, Modal, ConfirmModal } from '../components/ui/SharedUI';
 import { formatCurrency, getDefaultActiveYear } from '../utils/formatters';
+import { useAuth } from '../contexts/AuthContext';
+import { 
+  createEncryptedBackupFile, 
+  verifyAndDecryptBackup, 
+  generateRestorePreview, 
+  restoreBackup,
+  RestoreOptions,
+  RestorePreview,
+  RestoreResult,
+  BACKUP_COLLECTIONS,
+  BackupCollection 
+} from '../services/backup';
 
 export function SettingsPage({
   settings,
@@ -35,6 +58,7 @@ export function SettingsPage({
   onNavigate: (page: PageId) => void;
   onNotify: (msg: string, type?: 'success' | 'info' | 'warning') => void;
 }) {
+  const { changePassword, user: authUser } = useAuth();
   const [form, setForm] = useState<FundSettings>(settings);
   const [selectedYear, setSelectedYear] = useState<number>(() =>
     getDefaultActiveYear(yearConfigs)
@@ -49,6 +73,27 @@ export function SettingsPage({
   const [newPass, setNewPass] = useState('');
   const [confirmPass, setConfirmPass] = useState('');
   const [passError, setPassError] = useState('');
+  const [isChangingPassword, setIsChangingPassword] = useState(false);
+
+  // Backup/Restore state
+  const [backupPassword, setBackupPassword] = useState('');
+  const [backupConfirmPassword, setBackupConfirmPassword] = useState('');
+  const [backupPasswordVisible, setBackupPasswordVisible] = useState(false);
+  const [isCreatingBackup, setIsCreatingBackup] = useState(false);
+  const [backupError, setBackupError] = useState('');
+  const [lastBackupInfo, setLastBackupInfo] = useState<{ date: string; size: string; docs: number } | null>(null);
+
+  const [restoreFile, setRestoreFile] = useState<File | null>(null);
+  const [restorePassword, setRestorePassword] = useState('');
+  const [restorePasswordVisible, setRestorePasswordVisible] = useState(false);
+  const [isVerifyingRestore, setIsVerifyingRestore] = useState(false);
+  const [restorePreview, setRestorePreview] = useState<RestorePreview | null>(null);
+  const [restoreMode, setRestoreMode] = useState<RestoreOptions['mode']>('missing-only');
+  const [isRestoring, setIsRestoring] = useState(false);
+  const [restoreResult, setRestoreResult] = useState<RestoreResult | null>(null);
+  const [restoreError, setRestoreError] = useState('');
+  const [showRestoreConfirm, setShowRestoreConfirm] = useState(false);
+  const [selectedCollections, setSelectedCollections] = useState<BackupCollection[]>([]);
 
   useEffect(() => {
     setForm(settings);
@@ -100,7 +145,7 @@ export function SettingsPage({
     });
   };
 
-  const handlePasswordSubmit = (e: React.FormEvent) => {
+  const handlePasswordSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setPassError('');
     if (!currentPass.trim()) {
@@ -115,13 +160,230 @@ export function SettingsPage({
       setPassError('كلمة المرور الجديدة وتأكيدها غير متطابقين.');
       return;
     }
-    setCurrentPass('');
-    setNewPass('');
-    setConfirmPass('');
-    onNotify(
-      'تم التحقق وتحديث كلمة المرور في وضع المعاينة التجريبي (يتطلب الربط الفعلي مسار /api/auth/change-password في الخادم).',
-      'info'
+
+    setIsChangingPassword(true);
+    try {
+      const result = await changePassword(currentPass, newPass);
+      if (result.success) {
+        setCurrentPass('');
+        setNewPass('');
+        setConfirmPass('');
+        onNotify(result.message, 'success');
+      } else {
+        setPassError(result.message);
+      }
+    } catch {
+      setPassError('حدث خطأ غير متوقع. يرجى المحاولة مرة أخرى.');
+    } finally {
+      setIsChangingPassword(false);
+    }
+  };
+
+  // Backup/Restore handlers
+  const formatBytes = (bytes: number) => {
+    if (bytes === 0) return '0 بايت';
+    const k = 1024;
+    const sizes = ['بايت', 'كـب', 'مـب', 'جـب'];
+    const i = Math.floor(Math.log(bytes) / Math.log(k));
+    return parseFloat((bytes / Math.pow(k, i)).toFixed(2)) + ' ' + sizes[i];
+  };
+
+  const handleCreateBackup = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setBackupError('');
+    if (!backupPassword.trim()) {
+      setBackupError('يرجى إدخال كلمة مرور للنسخة الاحتياطية.');
+      return;
+    }
+    if (backupPassword !== backupConfirmPassword) {
+      setBackupError('كلمة المرور وتأكيدها غير متطابقين.');
+      return;
+    }
+    if (backupPassword.length < 8) {
+      setBackupError('كلمة المرور يجب أن تكون 8 خانات على الأقل للأمان.');
+      return;
+    }
+
+    setIsCreatingBackup(true);
+    try {
+      const { blob, filename, manifest } = await createEncryptedBackupFile(
+        settings.fundName,
+        'supervision-fund',
+        backupPassword
+      );
+
+      // Trigger download
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+
+      setLastBackupInfo({
+        date: new Date().toLocaleString('ar-SA'),
+        size: formatBytes(blob.size),
+        docs: manifest.totalDocuments,
+      });
+
+      setBackupPassword('');
+      setBackupConfirmPassword('');
+      onNotify(`تم إنشاء النسخة الاحتياطية بنجاح (${manifest.totalDocuments} مستند، ${formatBytes(blob.size)})`, 'success');
+    } catch (error) {
+      setBackupError(`فشل إنشاء النسخة: ${error instanceof Error ? error.message : 'خطأ غير معروف'}`);
+    } finally {
+      setIsCreatingBackup(false);
+    }
+  };
+
+  const handleRestoreFileSelect = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (file) {
+      setRestoreFile(file);
+      setRestoreError('');
+      setRestorePreview(null);
+      setRestoreResult(null);
+      setShowRestoreConfirm(false);
+    }
+  };
+
+  const handleVerifyRestore = async () => {
+    if (!restoreFile) {
+      setRestoreError('يرجى اختيار ملف النسخة الاحتياطية.');
+      return;
+    }
+    if (!restorePassword.trim()) {
+      setRestoreError('يرجى إدخال كلمة مرور فك التشفير.');
+      return;
+    }
+
+    setIsVerifyingRestore(true);
+    setRestoreError('');
+    try {
+      const backup = await verifyAndDecryptBackup(restoreFile, restorePassword);
+      
+      // Get current data for preview
+      const currentData: Record<string, any[]> = {};
+      for (const col of BACKUP_COLLECTIONS) {
+        try {
+          switch (col) {
+            case 'fund_settings':
+              currentData[col] = [{ id: 'default', ...await firestoreService.getSettings() }];
+              break;
+            case 'groups':
+              currentData[col] = await firestoreService.listGroups();
+              break;
+            case 'year_configs':
+              currentData[col] = await firestoreService.listYearConfigs();
+              break;
+            case 'members':
+              currentData[col] = await firestoreService.listMembers();
+              break;
+            case 'member_directory':
+              currentData[col] = await firestoreService.listMemberDirectory();
+              break;
+            case 'system_users':
+              currentData[col] = await firestoreService.listUsers();
+              break;
+            case 'member_subscriptions':
+              currentData[col] = await firestoreService.listSubscriptions();
+              break;
+            case 'dues':
+              currentData[col] = await firestoreService.listDues();
+              break;
+            case 'payments':
+              currentData[col] = await firestoreService.listPayments();
+              break;
+            case 'cash_transactions':
+              currentData[col] = await firestoreService.listCashTransactions();
+              break;
+            case 'financial_transactions':
+              currentData[col] = await firestoreService.listFinancialTransactions();
+              break;
+            case 'qittat':
+              currentData[col] = await firestoreService.listQittat();
+              break;
+            case 'marriage_aids':
+              currentData[col] = await firestoreService.listMarriageAids();
+              break;
+            case 'expenses':
+              currentData[col] = await firestoreService.listExpenses();
+              break;
+            case 'audit_logs':
+              currentData[col] = await firestoreService.listAuditLogs({ limit: 10000 });
+              break;
+            case 'counters':
+              const { doc, getDoc } = await import('firebase/firestore');
+              const { db } = await import('../config/firebase');
+              const counterSnap = await getDoc(doc(db, 'counters', 'members_serial'));
+              if (counterSnap.exists()) {
+                currentData[col] = [{ id: 'members_serial', ...counterSnap.data() }];
+              }
+              break;
+          }
+        } catch (e) {
+          currentData[col] = [];
+        }
+      }
+
+      const preview = generateRestorePreview(backup, currentData, {
+        mode: restoreMode,
+        collections: selectedCollections.length > 0 ? selectedCollections : undefined,
+      });
+      setRestorePreview(preview);
+      onNotify('تم التحقق من الملف بنجاح. راجع المعاينة أدناه.', 'success');
+    } catch (error) {
+      setRestoreError(`فشل التحقق: ${error instanceof Error ? error.message : 'كلمة مرور خاطئة أو ملف تالف'}`);
+    } finally {
+      setIsVerifyingRestore(false);
+    }
+  };
+
+  const handleConfirmRestore = async () => {
+    if (!restoreFile || !restorePreview) return;
+    if (restoreMode === 'full-snapshot' && !restorePreview.warnings.some(w => w.includes('كاملة'))) {
+      setRestoreError('الاستعادة الكاملة تتطلب تأكيداً صريحاً.');
+      return;
+    }
+
+    setIsRestoring(true);
+    setRestoreError('');
+    try {
+      const backup = await verifyAndDecryptBackup(restoreFile, restorePassword);
+      const result = await restoreBackup(backup, {
+        mode: restoreMode,
+        collections: selectedCollections.length > 0 ? selectedCollections : undefined,
+        confirmFullSnapshot: restoreMode === 'full-snapshot',
+      });
+      setRestoreResult(result);
+      if (result.success) {
+        onNotify(`تمت الاستعادة بنجاح: ${result.restored} مضاف، ${result.updated} محدث، ${result.deleted} محذوف`, 'success');
+        // Refresh data by navigating away and back (or we could emit an event)
+      } else {
+        onNotify(`فشلت الاستعادة: ${result.errors.join('، ')}`, 'warning');
+      }
+    } catch (error) {
+      setRestoreError(`فشلت الاستعادة: ${error instanceof Error ? error.message : 'خطأ غير معروف'}`);
+    } finally {
+      setIsRestoring(false);
+      setShowRestoreConfirm(false);
+    }
+  };
+
+  const toggleCollection = (col: BackupCollection) => {
+    setSelectedCollections(prev => 
+      prev.includes(col) ? prev.filter(c => c !== col) : [...prev, col]
     );
+  };
+
+  const toggleAllCollections = () => {
+    if (selectedCollections.length === BACKUP_COLLECTIONS.length) {
+      setSelectedCollections([]);
+    } else {
+      setSelectedCollections([...BACKUP_COLLECTIONS]);
+    }
   };
 
   return (
@@ -302,14 +564,6 @@ export function SettingsPage({
             </div>
           </div>
 
-          <div className="p-3 rounded-xl bg-[#EAF3FC]/70 border border-[#4A90D9]/30 text-[11px] text-[#123B70] flex items-start gap-2">
-            <Info className="w-4 h-4 text-[#2878C8] shrink-0 mt-0.5" />
-            <span>
-              في بيئة المعاينة الحالية يتم التحقق من تطابق الحقول محلياً فقط؛ وعند ربط الخادم
-              يتصل النموذج مباشرة بمسار <code className="font-mono">POST /api/auth/change-password</code>.
-            </span>
-          </div>
-
           <div className="space-y-3">
             <div>
               <label className="block text-xs font-bold text-[#172B45] mb-1.5">
@@ -370,9 +624,17 @@ export function SettingsPage({
           <div className="pt-2 flex justify-end">
             <button
               type="submit"
-              className="h-10 px-4 rounded-xl bg-[#123B70] hover:bg-[#0e2e58] text-white text-xs sm:text-sm font-semibold transition-colors cursor-pointer"
+              disabled={isChangingPassword}
+              className="h-10 px-4 rounded-xl bg-[#123B70] hover:bg-[#0e2e58] disabled:opacity-50 disabled:cursor-not-allowed text-white text-xs sm:text-sm font-semibold transition-colors cursor-pointer"
             >
-              تغيير كلمة المرور
+              {isChangingPassword ? (
+                <>
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                  <span>جاري التحديث...</span>
+                </>
+              ) : (
+                'تغيير كلمة المرور'
+              )}
             </button>
           </div>
         </form>
@@ -431,6 +693,27 @@ export function SettingsPage({
                 </label>
               ))}
             </div>
+
+            <div className="pt-2">
+              <label className="block text-xs font-bold text-[#172B45] mb-1.5">
+                يوم التذكير الشهري (1-28)
+              </label>
+              <input
+                type="number"
+                min={1}
+                max={28}
+                value={form.monthlyReminderDay ?? 25}
+                onChange={(e) => {
+                  const next = { ...form, monthlyReminderDay: Number(e.target.value) || 25 };
+                  setForm(next);
+                  onSaveSettings(next);
+                }}
+                className="w-full h-11 px-3.5 rounded-xl border border-slate-200 text-sm font-bold tabular-nums focus:outline-none focus:border-[#2878C8]"
+              />
+              <p className="text-xs text-[#748399] mt-1">
+                يتم إرسال تذكيرات الاشتراكات والمتأخرات في هذا اليوم من كل شهر
+              </p>
+            </div>
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
@@ -475,6 +758,408 @@ export function SettingsPage({
                 فتح
               </button>
             </div>
+          </div>
+        </div>
+      </div>
+
+      {/* 5. Backup & Restore */}
+      <div className="space-y-6">
+        <div className="flex items-center gap-2.5 pb-3 border-b border-slate-100">
+          <div className="w-9 h-9 rounded-xl bg-[#FDF2F2] text-[#DC5555] flex items-center justify-center shrink-0">
+            <Database className="w-5 h-5" />
+          </div>
+          <div>
+            <h3 className="text-base font-bold text-[#172B45]">النسخ الاحتياطي واستعادة البيانات</h3>
+            <p className="text-xs text-[#748399]">إنشاء نسخ احتياطية مشفرة واستعادتها بأمان</p>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+          {/* Create Backup */}
+          <form onSubmit={handleCreateBackup} className="bg-white rounded-2xl border border-slate-200/80 p-5 sm:p-6 shadow-[0_1px_3px_rgba(18,59,112,0.04)] space-y-4">
+            <div className="flex items-center gap-2.5 pb-3 border-b border-slate-100">
+              <div className="w-9 h-9 rounded-xl bg-[#EAF3FC] text-[#2878C8] flex items-center justify-center shrink-0">
+                <Download className="w-5 h-5" />
+              </div>
+              <div>
+                <h4 className="text-sm font-bold text-[#172B45]">إنشاء نسخة احتياطية جديدة</h4>
+                <p className="text-xs text-[#748399]">تصدير جميع بيانات الصندوق كملف مشفر</p>
+              </div>
+            </div>
+
+            <div className="space-y-3">
+              <div>
+                <label className="block text-xs font-bold text-[#172B45] mb-1.5">
+                  كلمة مرور التشفير
+                </label>
+                <div className="relative">
+                  <input
+                    type={backupPasswordVisible ? 'text' : 'password'}
+                    value={backupPassword}
+                    onChange={(e) => setBackupPassword(e.target.value)}
+                    onBlur={() => setBackupError('')}
+                    placeholder="8 خانات على الأقل"
+                    className="w-full h-11 px-3.5 pr-12 rounded-xl border border-slate-200 text-sm focus:outline-none focus:border-[#2878C8]"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setBackupPasswordVisible(!backupPasswordVisible)}
+                    className="absolute left-3.5 top-1/2 -translate-y-1/2 text-[#748399] hover:text-[#172B45]"
+                  >
+                    {backupPasswordVisible ? <EyeOff className="w-5 h-5" /> : <Eye className="w-5 h-5" />}
+                  </button>
+                </div>
+              </div>
+              <div>
+                <label className="block text-xs font-bold text-[#172B45] mb-1.5">
+                  تأكيد كلمة المرور
+                </label>
+                <input
+                  type={backupPasswordVisible ? 'text' : 'password'}
+                  value={backupConfirmPassword}
+                  onChange={(e) => setBackupConfirmPassword(e.target.value)}
+                  onBlur={() => setBackupError('')}
+                  placeholder="أعد إدخال كلمة المرور"
+                  className="w-full h-11 px-3.5 rounded-xl border border-slate-200 text-sm focus:outline-none focus:border-[#2878C8]"
+                />
+              </div>
+              {backupError && (
+                <div className="p-2.5 rounded-xl bg-[#DC5555]/10 border border-[#DC5555]/25 text-[#DC5555] text-xs font-semibold flex items-center gap-2">
+                  <AlertCircle className="w-4 h-4 shrink-0" />
+                  <span>{backupError}</span>
+                </div>
+              )}
+            </div>
+
+            <div className="pt-2 flex justify-end">
+              <button
+                type="submit"
+                disabled={isCreatingBackup}
+                className="inline-flex items-center justify-center gap-2 h-10 px-4 rounded-xl bg-[#2878C8] hover:bg-[#123B70] disabled:opacity-50 disabled:cursor-not-allowed text-white text-xs sm:text-sm font-semibold transition-colors cursor-pointer"
+              >
+                {isCreatingBackup ? (
+                  <>
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                    <span>جاري الإنشاء...</span>
+                  </>
+                ) : (
+                  <>
+                    <Download className="w-4 h-4" />
+                    <span>إنشاء وتنزيل النسخة الاحتياطية</span>
+                  </>
+                )}
+              </button>
+            </div>
+
+            {lastBackupInfo && (
+              <div className="p-3 rounded-xl bg-[#ECFDF5] border border-[#16A36A]/25 flex items-center justify-between">
+                <div className="flex items-center gap-2">
+                  <CheckCircle2 className="w-4 h-4 text-[#16A36A] shrink-0" />
+                  <span className="text-xs font-semibold text-[#16A36A]">آخر نسخة احتياطية</span>
+                </div>
+                <div className="text-[11px] text-[#065F46]">
+                  {lastBackupInfo.date} · {lastBackupInfo.size} · {lastBackupInfo.docs} مستند
+                </div>
+              </div>
+            )}
+
+            <p className="text-[11px] text-[#748399] text-center">
+              <strong>تنبيه:</strong> احفظ كلمة المرور في مكان آمن. فقدانها يجعل استعادة النسخة مستحيلة.<br/>
+              لا يتم تخزين كلمة المرور في الملف أو في النظام.
+            </p>
+          </form>
+
+          {/* Restore Backup */}
+          <div className="bg-white rounded-2xl border border-slate-200/80 p-5 sm:p-6 shadow-[0_1px_3px_rgba(18,59,112,0.04)] space-y-4">
+            <div className="flex items-center gap-2.5 pb-3 border-b border-slate-100">
+              <div className="w-9 h-9 rounded-xl bg-[#FDF2F2] text-[#DC5555] flex items-center justify-center shrink-0">
+                <Upload className="w-5 h-5" />
+              </div>
+              <div>
+                <h4 className="text-sm font-bold text-[#172B45]">استعادة من نسخة احتياطية</h4>
+                <p className="text-xs text-[#748399]">اختر ملفاً مشفراً واستعد البيانات</p>
+              </div>
+            </div>
+
+            <div className="space-y-3">
+              <div>
+                <label className="block text-xs font-bold text-[#172B45] mb-1.5">
+                  ملف النسخة الاحتياطية (.sfb)
+                </label>
+                <div className="relative">
+                  <input
+                    type="file"
+                    accept=".sfb"
+                    onChange={handleRestoreFileSelect}
+                    className="absolute inset-0 w-full h-full opacity-0 cursor-pointer"
+                  />
+                  <div className="p-4 rounded-xl border-2 border-dashed border-slate-200 text-center hover:border-[#2878C8] transition-colors">
+                    <Upload className="w-8 h-8 text-[#748399] mx-auto mb-2" />
+                    <p className="text-sm text-[#748399]">انقر أو اسحب الملف هنا</p>
+                    <p className="text-xs text-[#748399]">{restoreFile ? restoreFile.name : 'ملفات .sfb فقط'}</p>
+                  </div>
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-[#172B45] mb-1.5">
+                  كلمة مرور فك التشفير
+                </label>
+                <div className="relative">
+                  <input
+                    type={restorePasswordVisible ? 'text' : 'password'}
+                    value={restorePassword}
+                    onChange={(e) => setRestorePassword(e.target.value)}
+                    onBlur={() => setRestoreError('')}
+                    placeholder="كلمة مرور النسخة الاحتياطية"
+                    className="w-full h-11 px-3.5 pr-12 rounded-xl border border-slate-200 text-sm focus:outline-none focus:border-[#2878C8]"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setRestorePasswordVisible(!restorePasswordVisible)}
+                    className="absolute left-3.5 top-1/2 -translate-y-1/2 text-[#748399] hover:text-[#172B45]"
+                  >
+                    {restorePasswordVisible ? <EyeOff className="w-5 h-5" /> : <Eye className="w-5 h-5" />}
+                  </button>
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-[#172B45] mb-1.5">
+                  وضع الاستعادة
+                </label>
+                <select
+                  value={restoreMode}
+                  onChange={(e) => setRestoreMode(e.target.value as RestoreOptions['mode'])}
+                  className="w-full h-11 px-3.5 rounded-xl border border-slate-200 text-sm font-medium focus:outline-none focus:border-[#2878C8]"
+                >
+                  <option value="missing-only">إضافة الناقصة فقط (آمن، افتراضي)</option>
+                  <option value="update-existing">تحديث الموجودة وإضافة الناقصة</option>
+                  <option value="full-snapshot">استعادة كاملة (تمسح البيانات الحالية)</option>
+                </select>
+                <p className="text-xs text-[#748399] mt-1">
+                  {restoreMode === 'missing-only' && 'لا يتم تعديل أو حذف أي بيانات حالية. يتم إضافة المستندات المفقودة فقط.'}
+                  {restoreMode === 'update-existing' && 'يتم تحديث المستندات الموجودة وفق النسخة، وإضافة الناقصة. البيانات الجديدة تبقى.'}
+                  {restoreMode === 'full-snapshot' && '⚠️ خطير: يعيد البيانات تماماً كما في النسخة. يحذف المستندات الجديدة غير الموجودة في النسخة.'}
+                </p>
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-[#172B45] mb-1.5">
+                  المجموعات المستهدفة (اختياري)
+                </label>
+                <div className="max-h-40 overflow-y-auto p-2 rounded-xl border border-slate-200 bg-[#F8FAFC] space-y-1">
+                  <label className="flex items-center gap-2 text-xs cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={selectedCollections.length === BACKUP_COLLECTIONS.length}
+                      onChange={toggleAllCollections}
+                      className="w-4 h-4 accent-[#2878C8]"
+                    />
+                    <span className="font-semibold text-[#172B45]">تحديد/إلغاء الكل ({BACKUP_COLLECTIONS.length})</span>
+                  </label>
+                  {BACKUP_COLLECTIONS.map(col => (
+                    <label key={col} className="flex items-center gap-2 text-[11px] cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={selectedCollections.includes(col)}
+                        onChange={() => toggleCollection(col)}
+                        className="w-3.5 h-3.5 accent-[#2878C8]"
+                      />
+                      <span>{col}</span>
+                    </label>
+                  ))}
+                </div>
+                <p className="text-xs text-[#748399] mt-1">
+                  {selectedCollections.length === 0 ? 'جميع المجموعات' : `${selectedCollections.length} مجموعة محددة`}
+                </p>
+              </div>
+
+              {restoreError && (
+                <div className="p-2.5 rounded-xl bg-[#DC5555]/10 border border-[#DC5555]/25 text-[#DC5555] text-xs font-semibold flex items-center gap-2">
+                  <AlertCircle className="w-4 h-4 shrink-0" />
+                  <span>{restoreError}</span>
+                </div>
+              )}
+            </div>
+
+            <div className="flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => { setRestoreFile(null); setRestorePreview(null); setRestoreResult(null); setRestoreError(''); setRestorePassword(''); }}
+                disabled={isVerifyingRestore || isRestoring}
+                className="h-10 px-4 rounded-xl bg-slate-100 hover:bg-slate-200 disabled:opacity-50 text-sm font-semibold text-[#172B45] transition-colors cursor-pointer"
+              >
+                <RotateCcw className="w-4 h-4" />
+                <span>مسح</span>
+              </button>
+              <button
+                type="button"
+                onClick={handleVerifyRestore}
+                disabled={!restoreFile || isVerifyingRestore || isRestoring}
+                className="h-10 px-4 rounded-xl bg-[#2878C8] hover:bg-[#123B70] disabled:opacity-50 disabled:cursor-not-allowed text-white text-sm font-semibold transition-colors cursor-pointer"
+              >
+                {isVerifyingRestore ? (
+                  <>
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                    <span>جاري التحقق...</span>
+                  </>
+                ) : (
+                  <>
+                    <CheckCircle2 className="w-4 h-4" />
+                    <span>تحقق ومعاينة</span>
+                  </>
+                )}
+              </button>
+            </div>
+
+            {/* Restore Preview */}
+            {restorePreview && (
+              <div className="space-y-3 pt-3 border-t border-slate-100">
+                <div className="p-3 rounded-xl bg-[#F8FAFC] border border-slate-200/80">
+                  <div className="flex items-center justify-between mb-2">
+                    <span className="text-xs font-bold text-[#172B45]">معاينة الاستعادة</span>
+                    <span className="text-xs text-[#748399]">{restorePreview.collections.filter(c => c.backupCount > 0).length} مجموعات</span>
+                  </div>
+                  <div className="grid grid-cols-3 gap-2 text-center text-xs">
+                    <div className="p-2 rounded-lg bg-[#16A36A]/10 border border-[#16A36A]/25">
+                      <div className="font-bold text-[#16A36A]">{restorePreview.totalToAdd}</div>
+                      <div className="text-[#16A36A]">لإضافة</div>
+                    </div>
+                    <div className="p-2 rounded-lg bg-[#E99A35]/14 border border-[#E99A35]/30">
+                      <div className="font-bold text-[#C67B1B]">{restorePreview.totalToUpdate}</div>
+                      <div className="text-[#C67B1B]">لتحديث</div>
+                    </div>
+                    <div className="p-2 rounded-lg bg-[#DC5555]/10 border border-[#DC5555]/25">
+                      <div className="font-bold text-[#DC5555]">{restorePreview.totalToDelete}</div>
+                      <div className="text-[#DC5555]">للحذف</div>
+                    </div>
+                  </div>
+                  {restorePreview.warnings.length > 0 && (
+                    <ul className="mt-2 space-y-1 text-[11px] text-[#DC5555]">
+                      {restorePreview.warnings.map((w, i) => (
+                        <li key={i} className="flex items-center gap-1.5">
+                          <XCircle className="w-3 h-3 shrink-0" />
+                          {w}
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
+
+                <div className="max-h-60 overflow-y-auto p-3 rounded-xl border border-slate-200/80 space-y-2">
+                  {restorePreview.collections.filter(c => c.backupCount > 0).map(col => (
+                    <div key={col.name} className="p-2 rounded-lg bg-white border border-slate-100">
+                      <div className="flex items-center justify-between text-xs">
+                        <span className="font-semibold text-[#172B45]">{col.name}</span>
+                        <span className="text-[#748399]">{col.backupCount} في النسخة · {col.currentCount} حالي</span>
+                      </div>
+                      <div className="flex gap-3 mt-1 text-[11px]">
+                        <span className="text-[#16A36A]">+{col.toAdd}</span>
+                        <span className="text-[#C67B1B]">~{col.toUpdate}</span>
+                        <span className="text-[#DC5555]">-{col.toDelete}</span>
+                      </div>
+                      {col.conflicts.length > 0 && (
+                        <div className="mt-1 text-[10px] text-[#C67B1B]">
+                          {col.conflicts.length} تعارض في الحقول
+                        </div>
+                      )}
+                    </div>
+                  ))}
+                </div>
+
+                <div className="flex justify-end gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setRestorePreview(null)}
+                    className="h-10 px-4 rounded-xl bg-slate-100 hover:bg-slate-200 text-sm font-semibold text-[#172B45] transition-colors cursor-pointer"
+                  >
+                    <XCircle className="w-4 h-4" />
+                    <span>إلغاء</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setShowRestoreConfirm(true)}
+                    disabled={isRestoring}
+                    className={`h-10 px-5 rounded-xl font-semibold transition-colors cursor-pointer ${
+                      restoreMode === 'full-snapshot'
+                        ? 'bg-[#DC5555] hover:bg-[#b91c1c] text-white'
+                        : 'bg-[#2878C8] hover:bg-[#123B70] text-white'
+                    } disabled:opacity-50`}
+                  >
+                    {isRestoring ? (
+                      <>
+                        <Loader2 className="w-4 h-4 animate-spin" />
+                        <span>جاري الاستعادة...</span>
+                      </>
+                    ) : restoreMode === 'full-snapshot' ? (
+                      <>
+                        <Trash2 className="w-4 h-4" />
+                        <span>تأكيد الاستعادة الكاملة</span>
+                      </>
+                    ) : (
+                      <>
+                        <CheckCircle2 className="w-4 h-4" />
+                        <span>تنفيذ الاستعادة</span>
+                      </>
+                    )}
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {/* Restore Result */}
+            {restoreResult && (
+              <div className="space-y-3 pt-3 border-t border-slate-100">
+                <div className="grid grid-cols-4 gap-3 text-center">
+                  <div className={`p-3 rounded-xl ${restoreResult.restored > 0 ? 'bg-[#16A36A]/10 border border-[#16A36A]/25' : 'bg-slate-100'}`}>
+                    <div className="text-2xl font-bold text-[#16A36A]">{restoreResult.restored}</div>
+                    <div className="text-xs text-[#16A36A]">مضاف</div>
+                  </div>
+                  <div className={`p-3 rounded-xl ${restoreResult.updated > 0 ? 'bg-[#E99A35]/14 border border-[#E99A35]/30' : 'bg-slate-100'}`}>
+                    <div className="text-2xl font-bold text-[#C67B1B]">{restoreResult.updated}</div>
+                    <div className="text-xs text-[#C67B1B]">محدث</div>
+                  </div>
+                  <div className={`p-3 rounded-xl ${restoreResult.deleted > 0 ? 'bg-[#DC5555]/10 border border-[#DC5555]/25' : 'bg-slate-100'}`}>
+                    <div className="text-2xl font-bold text-[#DC5555]">{restoreResult.deleted}</div>
+                    <div className="text-xs text-[#DC5555]">محذوف</div>
+                  </div>
+                  <div className={`p-3 rounded-xl ${restoreResult.skipped > 0 ? 'bg-[#E99A35]/14 border border-[#E99A35]/30' : 'bg-slate-100'}`}>
+                    <div className="text-2xl font-bold text-[#C67B1B]">{restoreResult.skipped}</div>
+                    <div className="text-xs text-[#C67B1B]">متخطى</div>
+                  </div>
+                </div>
+                {restoreResult.errors.length > 0 && (
+                  <div className="p-3 rounded-xl bg-[#DC5555]/10 border border-[#DC5555]/25 text-[#DC5555] text-xs">
+                    <div className="font-semibold mb-1">أخطاء:</div>
+                    <ul className="space-y-1">
+                      {restoreResult.errors.map((e, i) => (
+                        <li key={i} className="flex items-center gap-1.5">
+                          <XCircle className="w-3 h-3 shrink-0" />
+                          {e}
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+                {restoreResult.details.length > 0 && (
+                  <div className="max-h-40 overflow-y-auto p-3 rounded-xl bg-[#F8FAFC] border border-slate-200/80">
+                    <div className="text-xs font-semibold text-[#172B45] mb-2">التفاصيل:</div>
+                    <ul className="space-y-1 text-[11px] text-[#748399]">
+                      {restoreResult.details.slice(0, 50).map((d, i) => (
+                        <li key={i} className="flex items-center gap-1.5">
+                          <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${d.startsWith('restored') ? 'bg-[#16A36A]' : d.startsWith('updated') ? 'bg-[#E99A35]' : d.startsWith('deleted') ? 'bg-[#DC5555]' : 'bg-slate-400'}`}></span>
+                          <span>{d}</span>
+                        </li>
+                      ))}
+                      {restoreResult.details.length > 50 && (
+                        <li className="text-[#748399]">و {restoreResult.details.length - 50} عملية أخرى...</li>
+                      )}
+                    </ul>
+                  </div>
+                )}
+              </div>
+            )}
           </div>
         </div>
       </div>

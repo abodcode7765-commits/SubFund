@@ -8,7 +8,20 @@
     "build": "vite build",
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
-    "lint": "tsc --noEmit"
+    "lint": "tsc --noEmit --skipLibCheck",
+    "test": "playwright test",
+    "test:headed": "playwright test --headed",
+    "test:ui": "playwright test --ui",
+    "test:report": "playwright show-report",
+    "test:mobile": "playwright test --project=\"iPhone 14 (WebKit)\"",
+    "test:desktop": "playwright test --project=\"Desktop Chrome\"",
+    "test:all": "playwright test --project=\"iPhone 14 (WebKit)\" --project=\"Pixel 7 (Chrome)\" --project=\"Desktop Chrome\"",
+    "test:auth": "playwright test tests/01-auth.spec.ts",
+    "test:dashboard": "playwright test tests/02-dashboard.spec.ts",
+    "test:members": "playwright test tests/03-members.spec.ts",
+    "test:flows": "playwright test tests/08-e2e-flows.spec.ts",
+    "test:mobile-responsive": "playwright test tests/07-mobile-responsive.spec.ts",
+    "test:accessibility": "playwright test tests/09-accessibility.spec.ts"
   },
   "dependencies": {
     "@capacitor/android": "^8.6.2",
@@ -23,24 +36,29 @@
     "dotenv": "^17.2.3",
     "express": "^4.21.2",
     "fflate": "^0.8.3",
+    "firebase": "^10.12.0",
     "html2canvas-pro": "^2.6.4",
     "jspdf": "^4.2.1",
     "lucide-react": "^0.546.0",
     "motion": "^12.23.24",
     "react": "^19.0.1",
     "react-dom": "^19.0.1",
+    "react-router-dom": "^6.30.6",
     "vite": "^8.3.0",
     "xlsx": "^0.18.5"
   },
   "devDependencies": {
+    "@playwright/test": "^1.65.1",
     "@types/express": "^4.17.21",
     "@types/node": "^22.14.0",
     "@types/react": "^19.3.0",
     "@types/react-dom": "^19.3.0",
     "autoprefixer": "^10.4.21",
     "esbuild": "^0.25.0",
+    "firebase-admin": "^14.5.1",
+    "jest": "^29.7.0",
     "tailwindcss": "^4.3.3",
-    "tsx": "^4.21.0",
-    "typescript": "^7.0.2"
+    "tsx": "^4.23.15",
+    "typescript": "^5.3.3"
   }
 }

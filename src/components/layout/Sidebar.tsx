@@ -10,10 +10,11 @@ import {
   HeartHandshake,
   Wallet,
   FileBarChart2,
-  ShieldCheck,
   Settings,
   LogOut,
   X,
+  Shield,
+  BookOpen,
 } from 'lucide-react';
 import { PageId } from '../../types';
 import { LogoMark } from '../ui/SharedUI';
@@ -34,8 +35,9 @@ export const NAV_ITEMS: NavItem[] = [
   { id: 'qittat', label: 'القطات', icon: Coins },
   { id: 'marriage-aid', label: 'معونة الزواج', icon: HeartHandshake },
   { id: 'expenses', label: 'مصروفات الصندوق', icon: Wallet },
+  { id: 'cash-transactions', label: 'دفتر الحركات النقدية', icon: BookOpen },
   { id: 'reports', label: 'التقارير والكشوفات', icon: FileBarChart2 },
-  { id: 'users', label: 'المستخدمون والصلاحيات', icon: ShieldCheck },
+  { id: 'audit-logs', label: 'سجل التدقيق', icon: Shield },
   { id: 'settings', label: 'الإعدادات', icon: Settings },
 ];
 
@@ -153,7 +155,7 @@ export function Sidebar({
 
   return (
     <>
-      <aside className="hidden lg:block fixed top-0 right-0 bottom-0 w-64 z-30 border-l border-[#123B70] no-print">
+      <aside data-testid="desktop-sidebar" className="hidden lg:block fixed top-0 right-0 bottom-0 w-64 z-30 border-l border-[#123B70] no-print">
         {sidebarContent}
       </aside>
 

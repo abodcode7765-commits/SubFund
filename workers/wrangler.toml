@@ -1,0 +1,10 @@
+name = "supervision-fund-api"
+main = "src/index.ts"
+compatibility_date = "2024-11-26"
+compatibility_flags = ["nodejs_compat"]
+
+[vars]
+FIREBASE_PROJECT_ID = "supervision-fund"
+
+# ضع هذه في wrangler secret put (لا تكتبها هنا):
+# FIREBASE_SERVICE_ACCOUNT = '{"type":"service_account",...}'

@@ -76,12 +76,12 @@ export function MarriageAidPage({
     const targetMemberId = memberId || members[0]?.id || '';
     const member = members.find((m) => m.id === targetMemberId);
     if (!member) {
-      setFormError('يرجى اختيار عضو مستفيد صحيح.');
+      setFormError('يرجى اختيار العضو المستفيد.');
       return;
     }
     const safeAmt = Number.isFinite(amount) ? amount : 0;
-    if (safeAmt < 500) {
-      setFormError('يجب أن لا تقل قيمة المعونة عن 500 ر.س.');
+    if (safeAmt < 0) {
+      setFormError('لا يجوز أن يكون المبلغ سالباً.');
       return;
     }
     onAddMarriageAid({

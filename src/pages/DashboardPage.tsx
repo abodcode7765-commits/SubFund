@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useMemo } from 'react';
 import {
   Users,
   Wallet,
@@ -17,6 +17,7 @@ import {
   AlertOctagon,
   UserPlus,
   ClipboardList,
+  ArrowRight,
 } from 'lucide-react';
 import {
   Expense,
@@ -85,71 +86,143 @@ export function DashboardPage({
     : payments;
 
   // Dynamic subscription calculations for selectedYear
-  let totalDueYear = 0;
-  let totalCollectedSubsYear = 0;
-  let totalOverdueYear = 0;
-  let paidMembersCount = 0;
-  let partialCount = 0;
-  let overdueMembersCount = 0;
+  const memberYearRows = useMemo(() => {
+    return scopedMembers.map((m) => {
+      const sub =
+        subscriptions.find((s) => s.memberId === m.id && s.year === selectedYear) ??
+        (activeConfig ? createDefaultSubscription(m.id, activeConfig.year) : undefined);
+      const totals = computeMemberYearTotals(sub, activeConfig);
+      return { member: m, sub, totals };
+    });
+  }, [scopedMembers, subscriptions, selectedYear, activeConfig]);
 
-  const memberYearRows = scopedMembers.map((m) => {
-    const sub =
-      subscriptions.find((s) => s.memberId === m.id && s.year === selectedYear) ??
-      (activeConfig ? createDefaultSubscription(m.id, activeConfig.year) : undefined);
-    const totals = computeMemberYearTotals(sub, activeConfig);
-    totalDueYear = addCurrency(totalDueYear, totals.totalDue);
-    totalCollectedSubsYear = addCurrency(totalCollectedSubsYear, totals.totalPaid);
-    if (isSubscriptionRowOverdue(sub, totals, selectedYear)) {
-      totalOverdueYear = addCurrency(totalOverdueYear, totals.remaining);
-    }
-
-    if (sub && activeConfig) {
-      if (toHalalas(totals.remaining) === 0 && toHalalas(totals.totalDue) > 0) {
-        paidMembersCount += 1;
-      } else if (toHalalas(totals.totalPaid) > 0) {
-        partialCount += 1;
-      } else if (isSubscriptionRowOverdue(sub, totals, selectedYear)) {
-        overdueMembersCount += 1;
-      }
-    }
-    return { member: m, sub, totals };
-  });
-
-  // Fund-wide cumulative balance (admin only)
-  const totalAllYearsRevenue = addCurrency(...payments.map((p) => p.amount));
-  const totalAllYearsExpenses = addCurrency(...expenses.map((e) => e.amount));
-  const currentFundBalance = subtractCurrency(totalAllYearsRevenue, totalAllYearsExpenses);
-
-  const yearPaymentsSum = addCurrency(
-    ...scopedPayments.filter((p) => p.year === selectedYear).map((p) => p.amount)
+  const totalDueYear = useMemo(
+    () => addCurrency(...memberYearRows.map((r) => r.totals.totalDue)),
+    [memberYearRows]
   );
-  // Show real payments sum for selected year (or subscription paid if no separate payment breakdown exists in legacy year)
+  const totalCollectedSubsYear = useMemo(
+    () => addCurrency(...memberYearRows.map((r) => r.totals.totalPaid)),
+    [memberYearRows]
+  );
+  const totalOverdueYear = useMemo(
+    () =>
+      addCurrency(
+        ...memberYearRows
+          .filter((r) => isSubscriptionRowOverdue(r.sub, r.totals, selectedYear))
+          .map((r) => r.totals.remaining)
+      ),
+    [memberYearRows, selectedYear]
+  );
+
+  const paidMembersCount = useMemo(
+    () =>
+      memberYearRows.filter(
+        (r) =>
+          r.sub &&
+          toHalalas(r.totals.remaining) === 0 &&
+          toHalalas(r.totals.totalDue) > 0
+      ).length,
+    [memberYearRows]
+  );
+  const partialCount = useMemo(
+    () =>
+      memberYearRows.filter(
+        (r) =>
+          r.sub &&
+          toHalalas(r.totals.totalPaid) > 0 &&
+          toHalalas(r.totals.remaining) > 0
+      ).length,
+    [memberYearRows]
+  );
+  const overdueMembersCount = useMemo(
+    () =>
+      memberYearRows.filter(
+        (r) => isSubscriptionRowOverdue(r.sub, r.totals, selectedYear)
+      ).length,
+    [memberYearRows, selectedYear]
+  );
+
+  // Fund-wide balance for selected year only (admin only)
+  const yearScopedPayments = useMemo(
+    () => scopedPayments.filter((p) => p.year === selectedYear),
+    [scopedPayments, selectedYear]
+  );
+  const yearScopedExpenses = useMemo(
+    () => expenses.filter((e) => e.year === selectedYear),
+    [expenses, selectedYear]
+  );
+  const totalYearRevenue = useMemo(
+    () => addCurrency(...yearScopedPayments.map((p) => p.amount)),
+    [yearScopedPayments]
+  );
+  const totalYearExpenses = useMemo(
+    () => addCurrency(...yearScopedExpenses.map((e) => e.amount)),
+    [yearScopedExpenses]
+  );
+  const currentFundBalance = useMemo(
+    () => subtractCurrency(totalYearRevenue, totalYearExpenses),
+    [totalYearRevenue, totalYearExpenses]
+  );
+
+  // Also compute all-years for reference (admin only, shown in tooltip or separate card)
+  const totalAllYearsRevenue = useMemo(
+    () => addCurrency(...payments.map((p) => p.amount)),
+    [payments]
+  );
+  const totalAllYearsExpenses = useMemo(
+    () => addCurrency(...expenses.map((e) => e.amount)),
+    [expenses]
+  );
+  const allYearsFundBalance = useMemo(
+    () => subtractCurrency(totalAllYearsRevenue, totalAllYearsExpenses),
+    [totalAllYearsRevenue, totalAllYearsExpenses]
+  );
+
+  const yearPaymentsSum = useMemo(
+    () => addCurrency(...yearScopedPayments.map((p) => p.amount)),
+    [yearScopedPayments]
+  );
   const displayCollectedYear =
     yearPaymentsSum > 0 ? yearPaymentsSum : totalCollectedSubsYear;
 
   const unpaidTotalCount = partialCount + overdueMembersCount;
 
-  const recentPayments = [...scopedPayments]
-    .sort((a, b) => b.date.localeCompare(a.date))
-    .slice(0, 5);
-  const recentExpenses = [...expenses]
-    .sort((a, b) => b.date.localeCompare(a.date))
-    .slice(0, 5);
-  const overdueAlerts = memberYearRows
-    .filter((r) => isSubscriptionRowOverdue(r.sub, r.totals, selectedYear))
-    .sort((a, b) => b.totals.remaining - a.totals.remaining)
-    .slice(0, 5);
-  const recentlyAddedMembers = [...scopedMembers]
-    .sort((a, b) => {
-      const dateCmp = b.joinDate.localeCompare(a.joinDate);
-      return dateCmp !== 0 ? dateCmp : b.serial - a.serial;
-    })
-    .slice(0, 5);
+  const recentPayments = useMemo(
+    () =>
+      [...scopedPayments]
+        .sort((a, b) => b.date.localeCompare(a.date))
+        .slice(0, 5),
+    [scopedPayments]
+  );
+  const recentExpenses = useMemo(
+    () =>
+      [...expenses]
+        .sort((a, b) => b.date.localeCompare(a.date))
+        .slice(0, 5),
+    [expenses]
+  );
+  const overdueAlerts = useMemo(
+    () =>
+      memberYearRows
+        .filter((r) => isSubscriptionRowOverdue(r.sub, r.totals, selectedYear))
+        .sort((a, b) => b.totals.remaining - a.totals.remaining)
+        .slice(0, 5),
+    [memberYearRows, selectedYear]
+  );
+  const recentlyAddedMembers = useMemo(
+    () =>
+      [...scopedMembers]
+        .sort((a, b) => {
+          const dateCmp = b.joinDate.localeCompare(a.joinDate);
+          return dateCmp !== 0 ? dateCmp : b.serial - a.serial;
+        })
+        .slice(0, 5),
+    [scopedMembers]
+  );
 
-  const monthlySeries = buildMonthlyFinancialSeries(
-    scopedPayments,
-    isGroupLeader ? [] : expenses,
-    selectedYear
+  const monthlySeries = useMemo(
+    () => buildMonthlyFinancialSeries(scopedPayments, isGroupLeader ? [] : expenses, selectedYear),
+    [scopedPayments, expenses, selectedYear, isGroupLeader]
   );
 
   const allShortcuts: {
@@ -213,7 +286,7 @@ export function DashboardPage({
         }
       />
 
-      {/* Row 1: Primary 4 Financial & Member Cards */}
+{/* Row 1: Primary 4 Financial & Member Cards */}
       <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3.5 sm:gap-4">
         <StatCard
           title={isGroupLeader ? 'أعضاء المجموعة' : 'إجمالي عدد الأعضاء'}
@@ -221,15 +294,17 @@ export function DashboardPage({
           subtitle={isGroupLeader ? currentUser.groupName : `موزعون على ${groups.length} مجموعات`}
           icon={Users}
           accent="royal"
+          onClick={() => onNavigate('members')}
         />
         <StatCard
           title={`الاشتراكات المطلوبة (${selectedYear})`}
           value={formatCurrency(totalDueYear)}
           subtitle={`بمعدل ${formatCurrency(
             activeConfig ? activeConfig.foundingFee + activeConfig.monthlyFee * activeConfig.monthsCount : 0
-          )} للعضو`}
+          )} للعضو}`}
           icon={ClipboardList}
           accent="blue"
+          onClick={() => onNavigate('subscriptions')}
         />
         <StatCard
           title={`المبالغ المحصلة (${selectedYear})`}
@@ -237,6 +312,7 @@ export function DashboardPage({
           subtitle="الاشتراكات ورسوم التأسيس المحصلة"
           icon={Wallet}
           accent="green"
+          onClick={() => onNavigate('payments')}
         />
         <StatCard
           title={
@@ -252,6 +328,7 @@ export function DashboardPage({
           }
           icon={AlertCircle}
           accent="red"
+          onClick={() => onNavigate('overdue')}
         />
       </div>
 
@@ -259,87 +336,65 @@ export function DashboardPage({
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
         {!isGroupLeader ? (
           <>
-            <div className="h-full bg-white rounded-xl border border-slate-200/80 p-3.5 sm:px-4 sm:py-3.5 flex items-center justify-between gap-2.5">
-              <div className="min-w-0">
-                <div className="text-[11px] sm:text-xs text-[#748399] truncate">
-                  الرصيد الحالي للصندوق
-                </div>
-                <div className="mt-1 text-base sm:text-lg font-bold text-[#123B70] tabular-nums">
-                  {formatCurrency(currentFundBalance)}
-                </div>
-              </div>
-              <div className="w-9 h-9 rounded-lg bg-[#EAF3FC] text-[#2878C8] flex items-center justify-center shrink-0">
-                <Landmark className="w-4 h-4" />
-              </div>
-            </div>
+            <StatCard
+              title={`الرصيد الحالي للصندوق (${selectedYear})`}
+              value={formatCurrency(currentFundBalance)}
+              subtitle={`الإيرادات: ${formatCurrency(totalYearRevenue)} · المصروفات: ${formatCurrency(totalYearExpenses)}`}
+              icon={Landmark}
+              accent={currentFundBalance >= 0 ? 'royal' : 'red'}
+              onClick={() => onNavigate('reports')}
+            />
 
-            <div className="h-full bg-white rounded-xl border border-slate-200/80 p-3.5 sm:px-4 sm:py-3.5 flex items-center justify-between gap-2.5">
-              <div className="min-w-0">
-                <div className="text-[11px] sm:text-xs text-[#748399] truncate">
-                  إجمالي مصروفات الصندوق
-                </div>
-                <div className="mt-1 text-base sm:text-lg font-bold text-[#DC5555] tabular-nums">
-                  {formatCurrency(totalAllYearsExpenses)}
-                </div>
-              </div>
-              <div className="w-9 h-9 rounded-lg bg-[#DC5555]/10 text-[#DC5555] flex items-center justify-center shrink-0">
-                <ArrowDownLeft className="w-4 h-4" />
-              </div>
-            </div>
+            <StatCard
+              title={`إجمالي المصروفات (${selectedYear})`}
+              value={formatCurrency(totalYearExpenses)}
+              subtitle={`عدد السندات: ${yearScopedExpenses.length}`}
+              icon={Wallet}
+              accent="red"
+              onClick={() => onNavigate('expenses')}
+            />
           </>
         ) : (
           <>
-            <div className="h-full bg-white rounded-xl border border-slate-200/80 p-3.5 sm:px-4 sm:py-3.5 flex items-center justify-between gap-2.5">
-              <div className="min-w-0">
-                <div className="text-[11px] sm:text-xs text-[#748399] truncate">المجموعة</div>
-                <div className="mt-1 text-sm sm:text-base font-bold text-[#123B70] truncate">
-                  {currentUser.groupName}
-                </div>
-              </div>
-              <div className="w-9 h-9 rounded-lg bg-[#123B70]/10 text-[#123B70] flex items-center justify-center shrink-0">
-                <Layers className="w-4 h-4" />
-              </div>
-            </div>
+            <StatCard
+              title="المجموعة"
+              value={currentUser.groupName}
+              subtitle="عرض بيانات المجموعة فقط"
+              icon={Layers}
+              accent="royal"
+            />
 
-            <div className="h-full bg-white rounded-xl border border-slate-200/80 p-3.5 sm:px-4 sm:py-3.5 flex items-center justify-between gap-2.5">
-              <div className="min-w-0">
-                <div className="text-[11px] sm:text-xs text-[#748399] truncate">نسبة التحصيل</div>
-                <div className="mt-1 text-base sm:text-lg font-bold text-[#2878C8] tabular-nums">
-                  {totalDueYear > 0
-                    ? `${Math.round((totalCollectedSubsYear / totalDueYear) * 100)}%`
-                    : '0%'}
-                </div>
-              </div>
-              <div className="w-9 h-9 rounded-lg bg-[#EAF3FC] text-[#2878C8] flex items-center justify-center shrink-0">
-                <Wallet className="w-4 h-4" />
-              </div>
-            </div>
+            <StatCard
+              title={`نسبة التحصيل (${selectedYear})`}
+              value={
+                totalDueYear > 0
+                  ? `${Math.round((totalCollectedSubsYear / totalDueYear) * 100)}%`
+                  : '0%'
+              }
+              subtitle={`المستحق: ${formatCurrency(totalDueYear)} · المحصل: ${formatCurrency(totalCollectedSubsYear)}`}
+              icon={Wallet}
+              accent="blue"
+            />
           </>
         )}
 
-        <div className="h-full bg-white rounded-xl border border-slate-200/80 p-3.5 sm:px-4 sm:py-3.5 flex items-center justify-between gap-2.5">
-          <div className="min-w-0">
-            <div className="text-[11px] sm:text-xs text-[#748399] truncate">الأعضاء المسددون</div>
-            <div className="mt-1 text-base sm:text-lg font-bold text-[#16A36A] tabular-nums">
-              {paidMembersCount} عضواً
-            </div>
-          </div>
-          <div className="w-9 h-9 rounded-lg bg-[#16A36A]/10 text-[#16A36A] flex items-center justify-center shrink-0">
-            <CheckCircle2 className="w-4 h-4" />
-          </div>
-        </div>
+        <StatCard
+          title="الأعضاء المسددون"
+          value={`${paidMembersCount} عضواً`}
+          subtitle="اشتراك السنة مكتمل"
+          icon={CheckCircle2}
+          accent="green"
+          onClick={() => onNavigate('subscriptions')}
+        />
 
-        <div className="h-full bg-white rounded-xl border border-slate-200/80 p-3.5 sm:px-4 sm:py-3.5 flex items-center justify-between gap-2.5">
-          <div className="min-w-0">
-            <div className="text-[11px] sm:text-xs text-[#748399] truncate">غير المسددين</div>
-            <div className="mt-1 text-base sm:text-lg font-bold text-[#C67B1B] tabular-nums">
-              {unpaidTotalCount} عضواً
-            </div>
-          </div>
-          <div className="w-9 h-9 rounded-lg bg-[#E99A35]/14 text-[#C67B1B] flex items-center justify-center shrink-0">
-            <Clock className="w-4 h-4" />
-          </div>
-        </div>
+        <StatCard
+          title="غير المسددين"
+          value={`${unpaidTotalCount} عضواً`}
+          subtitle={`جزئي: ${partialCount} · متأخر: ${overdueMembersCount}`}
+          icon={Clock}
+          accent="amber"
+          onClick={() => onNavigate('overdue')}
+        />
       </div>
 
       {/* Quick Shortcuts Strip */}

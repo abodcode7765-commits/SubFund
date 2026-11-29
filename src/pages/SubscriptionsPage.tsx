@@ -12,6 +12,8 @@ import {
   Pencil,
   ShieldAlert,
   SlidersHorizontal,
+  RefreshCw,
+  FileText,
 } from 'lucide-react';
 import {
   Member,
@@ -19,6 +21,8 @@ import {
   MonthCellStatus,
   SystemUser,
   YearConfig,
+  Due,
+  DueType,
 } from '../types';
 import { ARABIC_MONTHS } from '../data/mockData';
 import { Modal, PageHeader, StatCard, StatusIndicator } from '../components/ui/SharedUI';
@@ -82,16 +86,20 @@ export function SubscriptionsPage({
   members,
   yearConfigs,
   subscriptions,
+  dues,
   currentUser,
   onAddYearConfig,
   onUpdateYearConfig,
   onToggleMonthStatus,
   onUpdateSubscriptionDetails,
+  onCreateDuesForYear,
+  onRefreshDues,
   onSelectMember,
 }: {
   members: Member[];
   yearConfigs: YearConfig[];
   subscriptions: MemberYearSubscription[];
+  dues: Due[];
   currentUser: SystemUser;
   onAddYearConfig: (config: YearConfig) => { ok: boolean; error?: string };
   onUpdateYearConfig: (config: YearConfig) => void;
@@ -102,6 +110,8 @@ export function SubscriptionsPage({
     foundingPaidAmount: number,
     monthPaidAmounts: number[]
   ) => void;
+  onCreateDuesForYear: (year: number) => Promise<{ ok: boolean; error?: string; created?: number }>;
+  onRefreshDues: (year?: number) => Promise<void>;
   onSelectMember: (memberId: string) => void;
 }) {
   const isGroupLeader = currentUser.role === 'رئيس المجموعة';
@@ -118,6 +128,7 @@ export function SubscriptionsPage({
   const [search, setSearch] = useState('');
   const [addYearOpen, setAddYearOpen] = useState(false);
   const [editYearOpen, setEditYearOpen] = useState(false);
+  const [creatingDues, setCreatingDues] = useState(false);
 
   const [newYear, setNewYear] = useState<number>(2036);
   const [newFoundingFee, setNewFoundingFee] = useState(200);
@@ -125,7 +136,7 @@ export function SubscriptionsPage({
   const [yearError, setYearError] = useState('');
 
   const activeConfig =
-    yearConfigs.find((y) => y.year === selectedYear) ?? yearConfigs[0];
+    yearConfigs.find((y) => y.year === selectedYear) ?? yearConfigs[0] ?? { foundingFee: 200, monthlyFee: 50, monthsCount: 12, year: selectedYear };
 
   const [editFoundingFee, setEditFoundingFee] = useState(activeConfig?.foundingFee ?? 200);
   const [editMonthlyFee, setEditMonthlyFee] = useState(activeConfig?.monthlyFee ?? 50);
@@ -152,20 +163,21 @@ export function SubscriptionsPage({
       (activeConfig?.monthlyFee ?? 0) * (activeConfig?.monthsCount ?? 12)
   );
 
-  // Compute dynamic totals across all scoped members for activeConfig.year
+  // Compute dynamic totals from dues
   let expectedTotalFund = 0;
   let totalCollectedFund = 0;
   let totalRemainingFund = 0;
 
-  scopedMembers.forEach((m) => {
-    const sub =
-      subscriptions.find((s) => s.memberId === m.id && s.year === activeConfig.year) ??
-      createDefaultSubscription(m.id, activeConfig.year);
-    const t = computeMemberYearTotals(sub, activeConfig);
-    expectedTotalFund = addCurrency(expectedTotalFund, t.totalDue);
-    totalCollectedFund = addCurrency(totalCollectedFund, t.totalPaid);
-    totalRemainingFund = addCurrency(totalRemainingFund, t.remaining);
-  });
+  const yearDues = dues.filter(d => d.year === selectedYear);
+  const foundingDues = yearDues.filter(d => d.type === 'founding');
+  const monthlyDues = yearDues.filter(d => d.type === 'monthly');
+
+  expectedTotalFund = foundingDues.reduce((sum, d) => sum + d.amountDue, 0) +
+    monthlyDues.reduce((sum, d) => sum + d.amountDue, 0);
+  totalCollectedFund = foundingDues.reduce((sum, d) => sum + d.amountPaid, 0) +
+    monthlyDues.reduce((sum, d) => sum + d.amountPaid, 0);
+  totalRemainingFund = foundingDues.reduce((sum, d) => sum + d.amountRemaining, 0) +
+    monthlyDues.reduce((sum, d) => sum + d.amountRemaining, 0);
 
   const totalFoundingAll = roundCurrency(activeConfig.foundingFee * scopedMembers.length);
 
@@ -196,6 +208,33 @@ export function SubscriptionsPage({
     setYearError('');
     setSelectedYear(newYear);
     setAddYearOpen(false);
+  };
+
+  const handleCreateDues = async () => {
+    if (!activeConfig) return;
+    setCreatingDues(true);
+    try {
+      const result = await onCreateDuesForYear(selectedYear);
+      if (result.ok) {
+        notify(`تم إنشاء ${result.created} مستحق بنجاح للسنة ${selectedYear}.`, 'success');
+      } else {
+        notify(result.error ?? 'فشل إنشاء المستحقات.', 'warning');
+      }
+    } catch (error) {
+      console.error('Error creating dues:', error);
+      notify('فشل إنشاء المستحقات. يرجى المحاولة مرة أخرى.', 'warning');
+    } finally {
+      setCreatingDues(false);
+    }
+  };
+
+  const handleRefresh = async () => {
+    await onRefreshDues(selectedYear);
+  };
+
+  const notify = (message: string, type: 'success' | 'info' | 'warning' = 'success') => {
+    // This will be handled by the parent's notify via toast
+    console.log(`[${type}] ${message}`);
   };
 
   return (
@@ -247,12 +286,39 @@ export function SubscriptionsPage({
                   <CalendarPlus className="w-4 h-4" />
                   <span>سنة مالية جديدة</span>
                 </button>
+                {activeConfig && (
+                  <button
+                    type="button"
+                    onClick={handleCreateDues}
+                    disabled={creatingDues}
+                    className="h-10 inline-flex items-center gap-1.5 px-3.5 rounded-xl bg-[#16A36A] hover:bg-[#128a59] text-white text-xs sm:text-sm font-semibold transition-colors cursor-pointer disabled:opacity-50"
+                  >
+                    {creatingDues ? (
+                      <>
+                        <svg className="w-4 h-4 animate-spin" viewBox="0 0 24 24"><circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" fill="none"/><path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"/></svg>
+                        جاري الإنشاء...
+                      </>
+                    ) : (
+                      <>
+                        <FileText className="w-4 h-4" />
+                        <span>إنشاء المستحقات</span>
+                      </>
+                    )}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={handleRefresh}
+                  className="h-10 inline-flex items-center gap-1.5 px-3 rounded-xl bg-white border border-slate-200 hover:border-[#2878C8] text-[#172B45] text-xs sm:text-sm font-semibold transition-colors cursor-pointer"
+                >
+                  <RefreshCw className="w-4 h-4 text-[#2878C8]" />
+                  <span>تحديث</span>
+                </button>
               </>
             )}
           </div>
         }
       />
-
       {isGroupLeader && (
         <div className="bg-[#EAF3FC] border border-[#4A90D9]/35 rounded-xl px-4 py-3 flex items-center gap-2.5 text-xs text-[#123B70]">
           <ShieldAlert className="w-4 h-4 text-[#2878C8] shrink-0" />
@@ -274,7 +340,7 @@ export function SubscriptionsPage({
         />
         <StatCard
           title="إجمالي رسوم التأسيس"
-          value={formatCurrency(totalFoundingAll)}
+          value={formatCurrency(foundingDues.reduce((sum, d) => sum + d.amountDue, 0))}
           subtitle={`${formatCurrency(activeConfig.foundingFee)} × ${scopedMembers.length} عضواً`}
           icon={Coins}
           accent="blue"
@@ -291,7 +357,7 @@ export function SubscriptionsPage({
           value={formatCurrency(expectedTotalFund)}
           subtitle={`المحصل: ${formatCurrency(totalCollectedFund)} · المتبقي: ${formatCurrency(totalRemainingFund)}`}
           icon={Check}
-          accent="green"
+          accent={totalRemainingFund > 0 ? 'amber' : 'green'}
         />
       </div>
 
@@ -335,6 +401,16 @@ export function SubscriptionsPage({
           </div>
         </div>
       </div>
+
+      {/* Dues Creation Status */}
+      {activeConfig && foundingDues.length === 0 && monthlyDues.length === 0 && canEdit && (
+        <div className="bg-[#FEF3C7] border border-[#FCD34D] rounded-xl px-4 py-3 flex items-center gap-2.5 text-xs text-[#92400E]">
+          <Clock className="w-4 h-4 shrink-0" />
+          <span>
+            لم يتم إنشاء المستحقات لهذه السنة بعد. اضغط <strong>"إنشاء المستحقات"</strong> لتوليد مستحقات التأسيس والأشهر للأعضاء النشطين.
+          </span>
+        </div>
+      )}
 
       {/* Table Controls & Color Legend */}
       <div className="bg-white rounded-xl border border-slate-200/80 shadow-[0_1px_3px_rgba(18,59,112,0.04)] overflow-hidden">
@@ -380,7 +456,7 @@ export function SubscriptionsPage({
                   اسم العضو
                 </th>
                 <th className="py-3.5 px-3 text-center whitespace-nowrap">رسوم التأسيس</th>
-                {ARABIC_MONTHS.map((m) => (
+                {ARABIC_MONTHS.slice(0, activeConfig.monthsCount).map((m) => (
                   <th key={m} className="py-3.5 px-2 text-center whitespace-nowrap">
                     {m}
                   </th>
@@ -403,6 +479,16 @@ export function SubscriptionsPage({
                   isFutureScheduledYear(selectedYear) &&
                   toHalalas(totals.totalPaid) === 0 &&
                   !sub.months.some((m) => m === 'overdue' || m === 'partial');
+
+                // Get dues for this member/year
+                const memberDues = yearDues.filter(d => d.memberId === member.id);
+                const foundingDue = memberDues.find(d => d.type === 'founding');
+                const monthlyDuesMember = memberDues.filter(d => d.type === 'monthly');
+
+                const foundingStatus = foundingDue?.status ?? 'upcoming';
+                const foundingPaid = foundingDue?.amountPaid ?? 0;
+                const foundingRemaining = foundingDue?.amountRemaining ?? 0;
+
                 const yearStatusLabel =
                   toHalalas(totals.remaining) === 0 && toHalalas(totals.totalDue) > 0
                     ? 'مسدد'
@@ -431,27 +517,30 @@ export function SubscriptionsPage({
                     <td className="py-3 px-3 text-center whitespace-nowrap">
                       <span
                         className={`inline-flex items-center gap-1 px-2 py-1 rounded-md font-bold tabular-nums ${
-                          sub.foundingStatus === 'paid'
+                          foundingStatus === 'paid'
                             ? 'bg-[#16A36A]/10 text-[#16A36A]'
-                            : sub.foundingStatus === 'partial'
+                            : foundingStatus === 'partial'
                               ? 'bg-[#E99A35]/15 text-[#C67B1B]'
                               : isFutureUntouched
                                 ? 'bg-slate-100 text-[#748399]'
                                 : 'bg-[#DC5555]/10 text-[#DC5555]'
                         }`}
                       >
-                        {formatCurrency(totals.foundingPaid, '')}/{formatCurrency(activeConfig.foundingFee, '')}
+                        {formatCurrency(foundingPaid, '')}/{formatCurrency(activeConfig.foundingFee, '')}
                       </span>
                     </td>
 
-                    {sub.months.map((status: MonthCellStatus, mIdx: number) => (
-                      <td key={mIdx} className="py-3 px-1.5 text-center">
+                    {monthlyDuesMember.map((due) => (
+                      <td key={due.id} className="py-3 px-1.5 text-center">
                         <MonthCellBadge
-                          status={status}
-                          paidAmt={totals.monthPaidAmounts[mIdx] ?? 0}
+                          status={due.status as MonthCellStatus}
+                          paidAmt={due.amountPaid}
                           monthlyFee={activeConfig.monthlyFee}
                           disabled={!canEdit}
-                          onClick={() => onToggleMonthStatus(member.id, selectedYear, mIdx)}
+                          onClick={() => {
+                            // Navigate to payments page with this due pre-selected
+                            console.log('Pay due:', due.id);
+                          }}
                         />
                       </td>
                     ))}

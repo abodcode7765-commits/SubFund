@@ -9,10 +9,14 @@ import {
   Pencil,
   AlertCircle,
   Info,
+  Key,
+  RotateCcw,
+  Loader2,
 } from 'lucide-react';
 import { Group, PageId, SystemUser, UserRole } from '../types';
 import { NAV_ITEMS } from '../components/layout/Sidebar';
 import { Modal, PageHeader, StatusIndicator } from '../components/ui/SharedUI';
+import { adminResetPassword, generateTemporaryPassword } from '../services/passwordRecovery';
 
 const ROLE_DEFAULT_PERMISSIONS: Record<UserRole, PageId[]> = {
   'مدير الصندوق': NAV_ITEMS.map((n) => n.id),
@@ -35,6 +39,9 @@ export function UsersPage({
 }) {
   const [modalOpen, setModalOpen] = useState(false);
   const [editingUser, setEditingUser] = useState<SystemUser | null>(null);
+  const [resetPasswordModalOpen, setResetPasswordModalOpen] = useState(false);
+  const [resettingUser, setResettingUser] = useState<SystemUser | null>(null);
+  const [resetPasswordLoading, setResetPasswordLoading] = useState(false);
 
   const [name, setName] = useState('');
   const [username, setUsername] = useState('');
@@ -79,6 +86,11 @@ export function UsersPage({
     setPermissions(u.permissions);
     setFormError('');
     setModalOpen(true);
+  };
+
+  const openResetPasswordModal = (u: SystemUser) => {
+    setResettingUser(u);
+    setResetPasswordModalOpen(true);
   };
 
   const handleRoleChange = (nextRole: UserRole) => {
@@ -162,6 +174,7 @@ export function UsersPage({
             : selectedGroup?.name ?? groups[0]?.name ?? 'مجموعة الصندوق',
         permissions,
         status: 'نشط',
+        password: password.trim(),
       });
       if (!res.ok) {
         setFormError(res.error ?? 'تعذر إنشاء المستخدم.');
@@ -292,6 +305,17 @@ export function UsersPage({
                       >
                         {u.status === 'نشط' ? 'تعطيل' : 'تفعيل'}
                       </button>
+                      {u.role !== 'مدير الصندوق' && (
+                        <button
+                          type="button"
+                          onClick={() => openResetPasswordModal(u)}
+                          className="h-8 px-2.5 rounded-lg bg-[#FDF2F2] hover:bg-[#DC5555]/10 text-[#DC5555] hover:text-[#b91c1c] text-xs font-semibold inline-flex items-center gap-1 transition-colors cursor-pointer"
+                          title="إعادة تعيين كلمة المرور"
+                        >
+                          <Key className="w-3.5 h-3.5" />
+                          <span>كلمة المرور</span>
+                        </button>
+                      )}
                     </div>
                   </td>
                 </tr>
@@ -321,7 +345,7 @@ export function UsersPage({
               </span>
               <span>{u.permissions.length} صلاحيات</span>
             </div>
-            <div className="pt-2 border-t border-slate-100 grid grid-cols-2 gap-2">
+            <div className="pt-2 border-t border-slate-100 grid grid-cols-3 gap-2">
               <button
                 type="button"
                 onClick={() => openEditModal(u)}
@@ -336,6 +360,15 @@ export function UsersPage({
               >
                 {u.status === 'نشط' ? 'تعطيل الحساب' : 'تفعيل الحساب'}
               </button>
+              {u.role !== 'مدير الصندوق' && (
+                <button
+                  type="button"
+                  onClick={() => openResetPasswordModal(u)}
+                  className="h-9 rounded-lg bg-[#FDF2F2] text-[#DC5555] text-xs font-bold cursor-pointer"
+                >
+                  كلمة المرور
+                </button>
+              )}
             </div>
           </div>
         ))}
@@ -487,6 +520,92 @@ export function UsersPage({
             </button>
           </div>
         </form>
+      </Modal>
+
+      {/* Reset Password Modal */}
+      <Modal
+        isOpen={resetPasswordModalOpen}
+        onClose={() => { setResetPasswordModalOpen(false); setResettingUser(null); }}
+        title="إعادة تعيين كلمة المرور"
+        subtitle={resettingUser ? `إعادة تعيين كلمة مرور المستخدم: ${resettingUser.name} (${resettingUser.username})` : ''}
+        size="md"
+      >
+        <div className="space-y-4">
+          <div className="p-4 rounded-xl bg-[#F8FAFC] border border-slate-200/80 text-sm text-[#748399]">
+            <p className="font-semibold text-[#172B45] mb-2">ستتم العملية التالية:</p>
+            <ul className="list-disc list-inside space-y-1 text-[13px]">
+              <li>إنشاء كلمة مرور مؤقتة قوية</li>
+              <li>تعيين علامة "يجب تغيير كلمة المرور" للمستخدم</li>
+              <li>إبطال جميع جلسات المستخدم الحالية</li>
+              <li>يجب على المستخدم تغيير كلمة المرور عند تسجيل الدخول التالي</li>
+            </ul>
+          </div>
+
+          <div className="p-3 rounded-xl bg-[#ECFDF5] border border-[#16A36A]/25 flex items-center justify-between">
+            <div className="flex items-center gap-2">
+              <span className="text-xs font-semibold text-[#16A36A]">كلمة المرور المؤقتة:</span>
+              <code className="px-2 py-1 bg-white rounded text-sm font-mono text-[#172B45] border border-slate-200" dir="ltr">
+                {resettingUser && generateTemporaryPassword(12)}
+              </code>
+            </div>
+            <button
+              type="button"
+              onClick={() => navigator.clipboard.writeText(generateTemporaryPassword(12))}
+              className="text-xs text-[#2878C8] hover:underline"
+            >
+              نسخ
+            </button>
+          </div>
+
+          <div className="p-3 rounded-xl bg-[#FDF2F2] border border-[#DC5555]/25 text-[#DC5555] text-xs font-semibold flex items-start gap-2">
+            <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+            <span>
+              <strong>تنبيه:</strong> كلمة المرور المؤقتة تظهر مرة واحدة فقط. تأكد من توصيلها للمستخدم بأمان.
+            </span>
+          </div>
+
+          <div className="pt-2 flex justify-end gap-2.5">
+            <button
+              type="button"
+              onClick={() => { setResetPasswordModalOpen(false); setResettingUser(null); }}
+              disabled={resetPasswordLoading}
+              className="h-10 px-4 rounded-xl bg-slate-100 text-sm font-semibold text-[#172B45] disabled:opacity-50 cursor-pointer"
+            >
+              إلغاء
+            </button>
+            <button
+              type="button"
+              onClick={async () => {
+                if (!resettingUser) return;
+                setResetPasswordLoading(true);
+                const tempPassword = generateTemporaryPassword(12);
+                const result = await adminResetPassword('', resettingUser.id, { temporaryPassword: tempPassword });
+                setResetPasswordLoading(false);
+                if (result.ok) {
+                  alert(`تم إعادة تعيين كلمة المرور بنجاح!\n\nكلمة المرور المؤقتة: ${tempPassword}\n\nيرجى توصيلها للمستخدم بأمان.`);
+                  setResetPasswordModalOpen(false);
+                  setResettingUser(null);
+                } else {
+                  alert(`فشل إعادة التعيين: ${result.error}`);
+                }
+              }}
+              disabled={resetPasswordLoading}
+              className="h-10 px-5 rounded-xl bg-[#DC5555] hover:bg-[#b91c1c] text-sm font-semibold text-white disabled:opacity-50 disabled:cursor-not-allowed transition-colors cursor-pointer"
+            >
+              {resetPasswordLoading ? (
+                <>
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                  <span>جاري إعادة التعيين...</span>
+                </>
+              ) : (
+                <>
+                  <Key className="w-4 h-4" />
+                  <span>إعادة تعيين وإنشاء كلمة مرور مؤقتة</span>
+                </>
+              )}
+            </button>
+          </div>
+        </div>
       </Modal>
     </div>
   );

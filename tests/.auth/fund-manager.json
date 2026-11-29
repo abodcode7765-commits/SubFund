@@ -1,0 +1,55 @@
+{
+  "cookies": [
+    {
+      "name": "sf_session",
+      "value": "v6RsUAUA4SOnOTie3wYaVsTiUfr1",
+      "domain": "localhost",
+      "path": "/",
+      "expires": 1798549631,
+      "httpOnly": false,
+      "secure": false,
+      "sameSite": "Lax"
+    }
+  ],
+  "origins": [
+    {
+      "origin": "http://localhost:3000",
+      "localStorage": [],
+      "indexedDB": [
+        {
+          "name": "firebase-heartbeat-database",
+          "version": 1,
+          "stores": [
+            {
+              "name": "firebase-heartbeat-store",
+              "autoIncrement": false,
+              "records": [
+                {
+                  "key": "[DEFAULT]!1:54718345088:web:84078199a89d131abf5b65",
+                  "value": {
+                    "lastSentHeartbeatDate": "2026-11-29",
+                    "heartbeats": []
+                  }
+                }
+              ],
+              "indexes": []
+            }
+          ]
+        },
+        {
+          "name": "firebaseLocalStorageDb",
+          "version": 1,
+          "stores": [
+            {
+              "name": "firebaseLocalStorage",
+              "autoIncrement": false,
+              "keyPath": "fbase_key",
+              "records": [],
+              "indexes": []
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

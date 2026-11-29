@@ -68,39 +68,51 @@ export async function downloadReportPdfFromElement(
   element: HTMLElement,
   filename: string
 ): Promise<void> {
-  const canvas = await html2canvas(element, {
-    scale: 2,
-    useCORS: true,
-    backgroundColor: '#ffffff',
-    logging: false,
-    windowWidth: Math.max(element.scrollWidth, 960),
-  });
+  // Ensure the element has proper RTL styles for capture
+  const originalDir = element.dir;
+  const originalStyle = element.style.cssText;
+  element.dir = 'rtl';
+  element.style.cssText = originalStyle + '; direction: rtl;';
 
-  const imgData = canvas.toDataURL('image/png');
-  const pdf = new jsPDF({
-    orientation: 'portrait',
-    unit: 'mm',
-    format: 'a4',
-  });
+  try {
+    const canvas = await html2canvas(element, {
+      scale: 2,
+      useCORS: true,
+      backgroundColor: '#ffffff',
+      logging: false,
+      windowWidth: Math.max(element.scrollWidth, 960),
+    });
 
-  const pageWidth = pdf.internal.pageSize.getWidth();
-  const pageHeight = pdf.internal.pageSize.getHeight();
-  const margin = 10;
-  const contentWidth = pageWidth - margin * 2;
-  const contentHeight = (canvas.height * contentWidth) / canvas.width;
+    const imgData = canvas.toDataURL('image/png');
+    const pdf = new jsPDF({
+      orientation: 'portrait',
+      unit: 'mm',
+      format: 'a4',
+    });
 
-  let heightLeft = contentHeight;
-  let position = margin;
+    const pageWidth = pdf.internal.pageSize.getWidth();
+    const pageHeight = pdf.internal.pageSize.getHeight();
+    const margin = 10;
+    const contentWidth = pageWidth - margin * 2;
+    const contentHeight = (canvas.height * contentWidth) / canvas.width;
 
-  pdf.addImage(imgData, 'PNG', margin, position, contentWidth, contentHeight, undefined, 'FAST');
-  heightLeft -= pageHeight - margin * 2;
+    let heightLeft = contentHeight;
+    let position = margin;
 
-  while (heightLeft > 0) {
-    position = heightLeft - contentHeight + margin;
-    pdf.addPage();
     pdf.addImage(imgData, 'PNG', margin, position, contentWidth, contentHeight, undefined, 'FAST');
     heightLeft -= pageHeight - margin * 2;
-  }
 
-  pdf.save(filename.endsWith('.pdf') ? filename : `${filename}.pdf`);
+    while (heightLeft > 0) {
+      position = heightLeft - contentHeight + margin;
+      pdf.addPage();
+      pdf.addImage(imgData, 'PNG', margin, position, contentWidth, contentHeight, undefined, 'FAST');
+      heightLeft -= pageHeight - margin * 2;
+    }
+
+    pdf.save(filename.endsWith('.pdf') ? filename : `${filename}.pdf`);
+  } finally {
+    // Restore original styles
+    element.dir = originalDir || 'auto';
+    element.style.cssText = originalStyle;
+  }
 }

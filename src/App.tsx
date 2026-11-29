@@ -3,35 +3,13 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useState } from 'react';
-import {
-  Expense,
-  FundSettings,
-  Group,
-  MarriageAid,
-  Member,
-  MemberYearSubscription,
-  MonthCellStatus,
-  PageId,
-  PaymentRecord,
-  Qitta,
-  QittaParticipantStatus,
-  SystemUser,
-  YearConfig,
-} from './types';
-import {
-  INITIAL_EXPENSES,
-  INITIAL_GROUPS,
-  INITIAL_MARRIAGE_AIDS,
-  INITIAL_MEMBERS,
-  INITIAL_PAYMENTS,
-  INITIAL_QITTAT,
-  INITIAL_SETTINGS,
-  INITIAL_SUBSCRIPTIONS,
-  INITIAL_USERS,
-  INITIAL_YEAR_CONFIGS,
-} from './data/mockData';
+import React, { useState, useEffect, useCallback } from 'react';
+import { Routes, Route, Navigate, useNavigate, useLocation } from 'react-router-dom';
+import { useAuth, AuthProvider } from './contexts/AuthContext';
+import { firestoreService } from './services/firestore';
+import { LoadingScreen } from './components/auth/LoadingScreen';
 import { LoginPage } from './components/auth/LoginPage';
+import { ProtectedRoute, PublicRoute } from './components/auth/ProtectedRoute';
 import { Sidebar } from './components/layout/Sidebar';
 import { Topbar } from './components/layout/Topbar';
 import { MobileBottomNav } from './components/layout/MobileBottomNav';
@@ -48,47 +26,71 @@ import { ExpensesPage } from './pages/ExpensesPage';
 import { ReportsPage } from './pages/ReportsPage';
 import { UsersPage } from './pages/UsersPage';
 import { SettingsPage } from './pages/SettingsPage';
+import { AuditLogsPage } from './pages/AuditLogsPage';
+import { CashTransactionsPage } from './pages/CashTransactionsPage';
+import { createHandlers } from './handlers';
 import {
-  addCurrency,
-  applyPaymentToSubscription,
-  computeMemberYearTotals,
-  createDefaultSubscription,
-  deriveMemberOverallStatus,
-  deriveSubscriptionCellStatuses,
-  formatCurrency,
-  fromHalalas,
-  getTodayIsoDate,
-  recalculateExpensesRunningBalance,
-  reversePaymentFromSubscription,
-  roundCurrency,
-  toHalalas,
-} from './utils/formatters';
+  Due,
+  CashTransaction,
+  Expense,
+  FundSettings,
+  Group,
+  MarriageAid,
+  Member,
+  MemberDirectoryEntry,
+  MemberYearSubscription,
+  MonthCellStatus,
+  PageId,
+  PaymentRecord,
+  Qitta,
+  QittaParticipantStatus,
+  SystemUser,
+  YearConfig,
+  AuditLog,
+} from './types';
 
-export default function App() {
-  const [isAuthenticated, setIsAuthenticated] = useState(false);
-  const [users, setUsers] = useState<SystemUser[]>(INITIAL_USERS);
-  const [currentUser, setCurrentUser] = useState<SystemUser>(INITIAL_USERS[0]);
+function AppContent() {
+  const { user, loading, logout, hasPermission, refreshUser } = useAuth();
+  const navigate = useNavigate();
+  const location = useLocation();
+
+  const [members, setMembers] = useState<Member[]>([]);
+  const [groups, setGroups] = useState<Group[]>([]);
+  const [yearConfigs, setYearConfigs] = useState<YearConfig[]>([]);
+  const [subscriptions, setSubscriptions] = useState<MemberYearSubscription[]>([]);
+  const [dues, setDues] = useState<Due[]>([]);
+  const [payments, setPayments] = useState<PaymentRecord[]>([]);
+  const [qittat, setQittat] = useState<Qitta[]>([]);
+  const [marriageAids, setMarriageAids] = useState<MarriageAid[]>([]);
+  const [expenses, setExpenses] = useState<Expense[]>([]);
+  const [cashTransactions, setCashTransactions] = useState<CashTransaction[]>([]);
+  const [settings, setSettings] = useState<FundSettings>({
+    fundName: 'صندوق الإشراف',
+    subName: 'ذوي محسن',
+    currency: 'ر.س',
+    city: 'الرياض',
+    notifyOnPayment: true,
+    notifyOnOverdue: true,
+    notifyOnMarriageAid: true,
+    monthlyReminderDay: 25,
+    compactTables: false,
+  });
+  const [usersList, setUsersList] = useState<SystemUser[]>([]);
+  const [memberDirectory, setMemberDirectory] = useState<MemberDirectoryEntry[]>([]);
+  const [auditLogs, setAuditLogs] = useState<AuditLog[]>([]);
 
   const [activePage, setActivePage] = useState<PageId>('dashboard');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [selectedMemberId, setSelectedMemberId] = useState<string | null>(null);
-
-  const [members, setMembers] = useState<Member[]>(INITIAL_MEMBERS);
-  const [groups, setGroups] = useState<Group[]>(INITIAL_GROUPS);
-  const [yearConfigs, setYearConfigs] = useState<YearConfig[]>(INITIAL_YEAR_CONFIGS);
-  const [subscriptions, setSubscriptions] =
-    useState<MemberYearSubscription[]>(INITIAL_SUBSCRIPTIONS);
-  const [payments, setPayments] = useState<PaymentRecord[]>(INITIAL_PAYMENTS);
-  const [qittat, setQittat] = useState<Qitta[]>(INITIAL_QITTAT);
-  const [marriageAids, setMarriageAids] = useState<MarriageAid[]>(INITIAL_MARRIAGE_AIDS);
-  const [expenses, setExpenses] = useState<Expense[]>(INITIAL_EXPENSES);
-  const [settings, setSettings] = useState<FundSettings>(INITIAL_SETTINGS);
 
   const [toast, setToast] = useState<{
     id: number;
     message: string;
     type: 'success' | 'info' | 'warning';
   } | null>(null);
+
+  const [dataLoaded, setDataLoaded] = useState(false);
+  const [connectivityChecked, setConnectivityChecked] = useState(false);
 
   const notify = (message: string, type: 'success' | 'info' | 'warning' = 'success') => {
     const id = Date.now();
@@ -98,8 +100,86 @@ export default function App() {
     }, 3500);
   };
 
+  const loadAllData = useCallback(async () => {
+    if (!user) return;
+    try {
+      const [m, g, yc, subs, d, p, e, q, ma, ct, s, u, md, al] = await Promise.all([
+        firestoreService.listMembers(user.role === 'رئيس المجموعة' && user.groupId ? { groupId: user.groupId } : {}),
+        firestoreService.listGroups(),
+        firestoreService.listYearConfigs(),
+        firestoreService.listSubscriptions(),
+        firestoreService.listDues(),
+        firestoreService.listPayments(),
+        firestoreService.listExpenses(),
+        firestoreService.listQittat(),
+        firestoreService.listMarriageAids(),
+        firestoreService.listCashTransactions(),
+        firestoreService.getSettings(),
+        firestoreService.listUsers(),
+        firestoreService.listMemberDirectory(),
+        firestoreService.listAuditLogs({ limit: 1000 }),
+      ]);
+      setMembers(m);
+      setGroups(g);
+      setYearConfigs(yc);
+      setSubscriptions(subs);
+      setDues(d);
+      setPayments(p);
+      setExpenses(e);
+      setCashTransactions(ct);
+      setQittat(q);
+      setMarriageAids(ma);
+      setSettings(s);
+      setUsersList(u);
+      setMemberDirectory(md);
+      setAuditLogs(al);
+      setDataLoaded(true);
+    } catch (error) {
+      console.error('Error loading data:', error);
+      notify('فشل تحميل البيانات', 'warning');
+    }
+  }, [user, notify]);
+
+  useEffect(() => {
+    if (user && !dataLoaded) {
+      loadAllData();
+    }
+  }, [user, dataLoaded, loadAllData]);
+
+  const handlers = createHandlers({
+    members,
+    setMembers,
+    groups,
+    setGroups,
+    yearConfigs,
+    setYearConfigs,
+    subscriptions,
+    setSubscriptions,
+    dues,
+    setDues,
+    payments,
+    setPayments,
+    qittat,
+    setQittat,
+    marriageAids,
+    setMarriageAids,
+    expenses,
+    setExpenses,
+    cashTransactions,
+    setCashTransactions,
+    settings,
+    setSettings,
+    auditLogs,
+    setAuditLogs,
+    usersList,
+    setUsersList,
+    notify,
+    user,
+    refreshUser,
+  });
+
   const handleNavigate = (page: PageId) => {
-    if (!currentUser.permissions.includes(page)) {
+    if (!hasPermission(page)) {
       notify('ليس لديك صلاحية للوصول إلى هذا القسم.', 'warning');
       return;
     }
@@ -111,619 +191,85 @@ export default function App() {
   };
 
   const handleSelectMemberFromAnywhere = (memberId: string) => {
-    if (!currentUser.permissions.includes('members')) return;
+    if (!hasPermission('members')) return;
     setSelectedMemberId(memberId);
     setActivePage('members');
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
-  // Helper to sync member overall subscription statuses after any subscription/config mutation
-  const syncMembersStatus = (
-    nextSubs: MemberYearSubscription[],
-    nextConfigs: YearConfig[] = yearConfigs
-  ) => {
-    setMembers((prev) =>
-      prev.map((m) => ({
-        ...m,
-        subscriptionStatus: deriveMemberOverallStatus(m.id, nextSubs, nextConfigs),
-      }))
-    );
+  const handleLogout = () => {
+    logout();
+    setMobileMenuOpen(false);
+    setSelectedMemberId(null);
+    navigate('/login', { replace: true });
   };
 
-  // Member actions (Non-destructive archive, duplicate nationalId check, real unpaid baseline)
-  const handleAddMember = (data: {
-    name: string;
-    nationalId: string;
-    birthDate: string;
-    groupId: string;
-  }): { ok: boolean; error?: string } => {
-    const cleanNationalId = data.nationalId.trim();
-    if (members.some((m) => m.nationalId.trim() === cleanNationalId)) {
-      return { ok: false, error: 'رقم الهوية مسجل مسبقاً لعضو آخر في الصندوق.' };
-    }
-
-    const grp = groups.find((g) => g.id === data.groupId);
-    if (!grp) {
-      return { ok: false, error: 'يرجى اختيار مجموعة صحيحة.' };
-    }
-
-    const newId = `mem-${Date.now()}`;
-    const nextSerial = members.reduce((max, m) => Math.max(max, m.serial), 0) + 1;
-
-    const newMember: Member = {
-      id: newId,
-      serial: nextSerial,
-      name: data.name.trim(),
-      nationalId: cleanNationalId,
-      birthDate: data.birthDate,
-      groupId: grp.id,
-      groupName: grp.name,
-      joinDate: getTodayIsoDate(),
-      memberStatus: 'نشط',
-      subscriptionStatus: 'متأخر',
-    };
-
-    const initialSubs: MemberYearSubscription[] = yearConfigs.map((yc) =>
-      createDefaultSubscription(newId, yc.year)
-    );
-
-    setMembers((prev) => [newMember, ...prev]);
-    setSubscriptions((prev) => [...prev, ...initialSubs]);
-    notify(`تمت إضافة العضو "${newMember.name}" بنجاح.`);
-    return { ok: true };
-  };
-
-  const handleUpdateMember = (updated: Member): { ok: boolean; error?: string } => {
-    const cleanNationalId = updated.nationalId.trim();
-    if (
-      members.some(
-        (m) => m.id !== updated.id && m.nationalId.trim() === cleanNationalId
-      )
-    ) {
-      return { ok: false, error: 'رقم الهوية مسجل مسبقاً لعضو آخر.' };
-    }
-
-    const grp = groups.find((g) => g.id === updated.groupId);
-    const normalized: Member = {
-      ...updated,
-      name: updated.name.trim(),
-      nationalId: cleanNationalId,
-      groupName: grp?.name ?? updated.groupName,
-    };
-
-    setMembers((prev) => prev.map((m) => (m.id === normalized.id ? normalized : m)));
-    setGroups((prev) =>
-      prev.map((g) =>
-        g.leaderId === normalized.id ? { ...g, leaderName: normalized.name } : g
-      )
-    );
-    setPayments((prev) =>
-      prev.map((p) =>
-        p.memberId === normalized.id
-          ? {
-              ...p,
-              memberName: normalized.name,
-              nationalId: normalized.nationalId,
-              groupId: normalized.groupId,
-              groupName: normalized.groupName,
-            }
-          : p
-      )
-    );
-    setQittat((prev) =>
-      prev.map((q) => ({
-        ...q,
-        participants: q.participants.map((pt) =>
-          pt.memberId === normalized.id ? { ...pt, memberName: normalized.name } : pt
-        ),
-      }))
-    );
-    setMarriageAids((prev) =>
-      prev.map((a) =>
-        a.memberId === normalized.id
-          ? {
-              ...a,
-              memberName: normalized.name,
-              nationalId: normalized.nationalId,
-              birthDate: normalized.birthDate,
-            }
-          : a
-      )
-    );
-
-    notify(`تم تحديث بيانات العضو "${normalized.name}".`);
-    return { ok: true };
-  };
-
-  const handleToggleArchiveMember = (id: string) => {
-    const target = members.find((m) => m.id === id);
-    if (!target) return;
-    const nextStatus = target.memberStatus === 'نشط' ? 'موقوف' : 'نشط';
-    setMembers((prev) =>
-      prev.map((m) => (m.id === id ? { ...m, memberStatus: nextStatus } : m))
-    );
-    notify(
-      nextStatus === 'موقوف'
-        ? `تم إيقاف/أرشفة العضو "${target.name}" مع الحفاظ على كامل سجله المالي.`
-        : `تمت إعادة تفعيل العضو "${target.name}".`,
-      nextStatus === 'موقوف' ? 'warning' : 'success'
-    );
-  };
-
-  // Group actions
-  const handleCreateGroup = (data: { name: string; leaderId: string; description: string }) => {
-    const leader = members.find((m) => m.id === data.leaderId);
-    const matchingUser = users.find(
-      (u) => u.name === leader?.name && u.role === 'رئيس المجموعة'
-    );
-    const newGroup: Group = {
-      id: `grp-${Date.now()}`,
-      name: data.name.trim(),
-      leaderId: data.leaderId,
-      leaderUserId: matchingUser?.id,
-      leaderName: leader?.name ?? 'غير محدد',
-      description: data.description.trim(),
-      createdAt: getTodayIsoDate(),
-    };
-    setGroups((prev) => [...prev, newGroup]);
-    notify(`تم إنشاء "${newGroup.name}" بنجاح.`);
-  };
-
-  const handleUpdateGroup = (updatedGroup: Group) => {
-    setGroups((prev) => prev.map((g) => (g.id === updatedGroup.id ? updatedGroup : g)));
-    setMembers((prev) =>
-      prev.map((m) =>
-        m.groupId === updatedGroup.id ? { ...m, groupName: updatedGroup.name } : m
-      )
-    );
-    setPayments((prev) =>
-      prev.map((p) =>
-        p.groupId === updatedGroup.id ? { ...p, groupName: updatedGroup.name } : p
-      )
-    );
-    setUsers((prev) =>
-      prev.map((u) =>
-        u.groupId === updatedGroup.id ? { ...u, groupName: updatedGroup.name } : u
-      )
-    );
-    notify(`تم تحديث بيانات "${updatedGroup.name}".`);
-  };
-
-  const handleChangeGroupLeader = (groupId: string, newLeaderId: string, newLeaderUserId?: string) => {
-    const leader = members.find((m) => m.id === newLeaderId);
-    if (!leader) return;
-    const grp = groups.find((g) => g.id === groupId);
-    const matchedUser =
-      users.find((u) => u.id === newLeaderUserId) ??
-      users.find((u) => u.name === leader.name && u.role === 'رئيس المجموعة');
-
-    setGroups((prev) =>
-      prev.map((g) =>
-        g.id === groupId
-          ? {
-              ...g,
-              leaderId: leader.id,
-              leaderUserId: matchedUser?.id ?? g.leaderUserId,
-              leaderName: leader.name,
-            }
-          : g
-      )
-    );
-
-    if (matchedUser && grp) {
-      setUsers((prev) =>
-        prev.map((u) =>
-          u.id === matchedUser.id ? { ...u, groupId: grp.id, groupName: grp.name } : u
-        )
-      );
-    }
-
-    notify(`تم تعيين "${leader.name}" رئيساً للمجموعة.`);
-  };
-
-  const handleAssignMemberToGroup = (memberId: string, groupId: string) => {
-    const grp = groups.find((g) => g.id === groupId);
-    if (!grp) return;
-    setMembers((prev) =>
-      prev.map((m) =>
-        m.id === memberId ? { ...m, groupId: grp.id, groupName: grp.name } : m
-      )
-    );
-    notify(`تم نقل العضو إلى "${grp.name}".`);
-  };
-
-  // Subscription actions
-  const handleAddYearConfig = (cfg: YearConfig): { ok: boolean; error?: string } => {
-    if (yearConfigs.some((y) => y.year === cfg.year)) {
-      return { ok: false, error: `السنة المالية ${cfg.year} موجودة بالفعل.` };
-    }
-
-    const nextConfigs = [...yearConfigs, cfg].sort((a, b) => a.year - b.year);
-    const newSubs: MemberYearSubscription[] = members.map((m) =>
-      createDefaultSubscription(m.id, cfg.year)
-    );
-
-    const nextSubs = [...subscriptions, ...newSubs];
-    setYearConfigs(nextConfigs);
-    setSubscriptions(nextSubs);
-    syncMembersStatus(nextSubs, nextConfigs);
-    notify(`تمت إضافة السنة المالية ${cfg.year} وإعداد رسومها بشكل مستقل.`);
-    return { ok: true };
-  };
-
-  const handleUpdateYearConfig = (cfg: YearConfig) => {
-    const nextConfigs = yearConfigs.map((y) => (y.year === cfg.year ? cfg : y));
-    const nextSubs = subscriptions.map((sub) =>
-      sub.year === cfg.year ? deriveSubscriptionCellStatuses(sub, cfg) : sub
-    );
-    setYearConfigs(nextConfigs);
-    setSubscriptions(nextSubs);
-    syncMembersStatus(nextSubs, nextConfigs);
-    notify(`تم تحديث رسوم السنة المالية ${cfg.year} دون المساس بالسنوات السابقة.`);
-  };
-
-  const handleToggleMonthStatus = (memberId: string, year: number, monthIndex: number) => {
-    const cfg = yearConfigs.find((y) => y.year === year);
-    if (!cfg) return;
-    const order: MonthCellStatus[] = ['paid', 'partial', 'overdue', 'upcoming'];
-    const hasExisting = subscriptions.some((s) => s.memberId === memberId && s.year === year);
-    const baseSubs = hasExisting
-      ? subscriptions
-      : [...subscriptions, createDefaultSubscription(memberId, year)];
-
-    const nextSubs = baseSubs.map((sub) => {
-      if (sub.memberId !== memberId || sub.year !== year) return sub;
-      const nextMonths = [...sub.months];
-      const nextAmounts = [...(sub.monthPaidAmounts ?? Array(12).fill(0))];
-      const curr = nextMonths[monthIndex] ?? 'upcoming';
-      const next = order[(order.indexOf(curr) + 1) % order.length];
-      nextMonths[monthIndex] = next;
-      nextAmounts[monthIndex] =
-        next === 'paid'
-          ? cfg.monthlyFee
-          : next === 'partial'
-            ? roundCurrency(cfg.monthlyFee / 2)
-            : 0;
-      return deriveSubscriptionCellStatuses(
-        { ...sub, months: nextMonths, monthPaidAmounts: nextAmounts },
-        cfg
-      );
-    });
-    setSubscriptions(nextSubs);
-    syncMembersStatus(nextSubs);
-    notify('تم تحديث حالة اشتراك الشهر.');
-  };
-
-  const handleUpdateSubscriptionDetails = (
-    memberId: string,
-    year: number,
-    foundingPaidAmount: number,
-    monthPaidAmounts: number[]
-  ) => {
-    const cfg = yearConfigs.find((y) => y.year === year);
-    if (!cfg) return;
-    const hasExisting = subscriptions.some((s) => s.memberId === memberId && s.year === year);
-    const baseSubs = hasExisting
-      ? subscriptions
-      : [...subscriptions, createDefaultSubscription(memberId, year)];
-
-    const nextSubs = baseSubs.map((sub) => {
-      if (sub.memberId !== memberId || sub.year !== year) return sub;
-      return deriveSubscriptionCellStatuses(
-        {
-          ...sub,
-          foundingPaidAmount,
-          monthPaidAmounts,
-        },
-        cfg
-      );
-    });
-    setSubscriptions(nextSubs);
-    syncMembersStatus(nextSubs);
-    notify(`تم تحديث تفاصيل اشتراك سنة ${year}.`);
-  };
-
-  // Payment actions (supports partial & multi-installment allocation + edit recalculation)
-  const handleAddPayment = (
-    record: Omit<PaymentRecord, 'id'>
-  ): { ok: boolean; error?: string } => {
-    const cfg = yearConfigs.find((y) => y.year === record.year);
-    if (!cfg) return { ok: false, error: 'السنة المالية غير موجودة.' };
-
-    const foundSub = subscriptions.find(
-      (s) => s.memberId === record.memberId && s.year === record.year
-    );
-    const existingSub = foundSub ?? createDefaultSubscription(record.memberId, record.year);
-    const baseSubs = foundSub ? subscriptions : [...subscriptions, existingSub];
-
-    const currentTotals = computeMemberYearTotals(existingSub, cfg);
-    if (toHalalas(record.amount) <= 0) {
-      return { ok: false, error: 'يجب أن يكون المبلغ المدفوع أكبر من صفر.' };
-    }
-    if (toHalalas(record.amount) > toHalalas(currentTotals.remaining)) {
-      return {
-        ok: false,
-        error: `المبلغ المدفوع (${formatCurrency(record.amount)}) يتجاوز المتبقي على العضو (${formatCurrency(currentTotals.remaining)}).`,
-      };
-    }
-
-    const updatedSub = applyPaymentToSubscription(existingSub, cfg, record.amount, {
-      allocatedToFounding: record.allocatedToFounding,
-      allocatedMonthIndices: record.allocatedMonthIndices,
-    });
-    const afterTotals = computeMemberYearTotals(updatedSub, cfg);
-
-    const newRec: PaymentRecord = {
-      ...record,
-      id: `pay-${Date.now()}`,
-      dueAmount: currentTotals.remaining,
-      remainingAmount: afterTotals.remaining,
-      status: afterTotals.remaining > 0 ? 'مدفوع جزئياً' : 'مكتمل',
-    };
-
-    const nextPayments = [newRec, ...payments];
-    const nextSubs = baseSubs.map((s) =>
-      s.memberId === record.memberId && s.year === record.year ? updatedSub : s
-    );
-
-    const nextTotalRevenue = fromHalalas(
-      nextPayments.reduce((acc, p) => acc + toHalalas(p.amount), 0)
-    );
-
-    setPayments(nextPayments);
-    setSubscriptions(nextSubs);
-    syncMembersStatus(nextSubs);
-    setExpenses((prev) => recalculateExpensesRunningBalance(prev, nextTotalRevenue));
-
-    if (newRec.status === 'مدفوع جزئياً') {
-      notify(
-        `تم تسجيل دفعة جزئية بمبلغ ${formatCurrency(newRec.amount)} (المتبقي السنوي ${formatCurrency(newRec.remainingAmount)}).`,
-        'warning'
-      );
-    } else {
-      notify(`تم تسجيل سداد مكتمل بمبلغ ${formatCurrency(newRec.amount)} للعضو ${newRec.memberName}.`);
-    }
-    return { ok: true };
-  };
-
-  const handleUpdatePayment = (
-    updated: PaymentRecord
-  ): { ok: boolean; error?: string } => {
-    const oldRec = payments.find((p) => p.id === updated.id);
-    if (!oldRec) return { ok: false, error: 'عملية السداد غير موجودة.' };
-
-    const oldCfg = yearConfigs.find((y) => y.year === oldRec.year);
-    const newCfg = yearConfigs.find((y) => y.year === updated.year);
-    if (!oldCfg || !newCfg) return { ok: false, error: 'السنة المالية غير صالحة.' };
-
-    if (toHalalas(updated.amount) <= 0) {
-      return { ok: false, error: 'يجب أن يكون المبلغ المدفوع أكبر من صفر.' };
-    }
-
-    // Step 1: Reverse old payment from its subscription
-    let nextSubs = subscriptions.map((s) => {
-      if (s.memberId === oldRec.memberId && s.year === oldRec.year) {
-        return reversePaymentFromSubscription(s, oldCfg, oldRec.amount, {
-          allocatedToFounding: oldRec.allocatedToFounding,
-          allocatedMonthIndices: oldRec.allocatedMonthIndices,
+  // Run connectivity check on mount
+  useEffect(() => {
+    const runConnectivityCheck = async () => {
+      try {
+        // 1. Check internet connectivity - use simple no-cors approach
+        const controller = new AbortController();
+        const timeoutId = setTimeout(() => controller.abort(), 5000);
+        await fetch('https://www.gstatic.com/firebasejs/10.12.0/firebase-app-compat.js', {
+          method: 'HEAD',
+          cache: 'no-cache',
+          signal: controller.signal,
+          mode: 'no-cors'
         });
+        clearTimeout(timeoutId);
+
+        // 2. Check Firestore connectivity
+        const { db } = await import('./config/firebase');
+        const { doc, getDoc } = await import('firebase/firestore');
+        const testDoc = doc(db, 'fund_settings', 'default');
+        await getDoc(testDoc);
+
+        // 3. Auth state is checked by AuthContext via onAuthStateChanged
+        // Wait a bit for auth to initialize
+        await new Promise(resolve => setTimeout(resolve, 500));
+
+        setConnectivityChecked(true);
+      } catch {
+        // If any check fails, still allow the app to proceed
+        // The LoadingScreen will show retry option
+        setConnectivityChecked(true);
       }
-      return s;
-    });
-
-    // Step 2: Validate against target subscription remaining
-    let targetSub = nextSubs.find(
-      (s) => s.memberId === updated.memberId && s.year === updated.year
-    );
-    if (!targetSub) {
-      targetSub = createDefaultSubscription(updated.memberId, updated.year);
-      nextSubs = [...nextSubs, targetSub];
-    }
-    const beforeTargetTotals = computeMemberYearTotals(targetSub, newCfg);
-    if (toHalalas(updated.amount) > toHalalas(beforeTargetTotals.remaining)) {
-      return {
-        ok: false,
-        error: `المبلغ المعدّل (${formatCurrency(updated.amount)}) يتجاوز المتاح للسداد (${formatCurrency(beforeTargetTotals.remaining)}).`,
-      };
-    }
-
-    // Step 3: Apply updated payment
-    const appliedSub = applyPaymentToSubscription(targetSub, newCfg, updated.amount, {
-      allocatedToFounding: updated.allocatedToFounding,
-      allocatedMonthIndices: updated.allocatedMonthIndices,
-    });
-    const afterTargetTotals = computeMemberYearTotals(appliedSub, newCfg);
-
-    nextSubs = nextSubs.map((s) =>
-      s.memberId === updated.memberId && s.year === updated.year ? appliedSub : s
-    );
-
-    const normalizedPayment: PaymentRecord = {
-      ...updated,
-      dueAmount: beforeTargetTotals.remaining,
-      remainingAmount: afterTargetTotals.remaining,
-      status: afterTargetTotals.remaining > 0 ? 'مدفوع جزئياً' : 'مكتمل',
     };
 
-    const nextPayments = payments.map((p) => (p.id === updated.id ? normalizedPayment : p));
-    const nextTotalRevenue = fromHalalas(
-      nextPayments.reduce((acc, p) => acc + toHalalas(p.amount), 0)
-    );
+    runConnectivityCheck();
+  }, []);
 
-    setPayments(nextPayments);
-    setSubscriptions(nextSubs);
-    syncMembersStatus(nextSubs);
-    setExpenses((prev) => recalculateExpensesRunningBalance(prev, nextTotalRevenue));
-    notify(`تم تحديث عملية السداد للعضو "${updated.memberName}" وإعادة احتساب الأرصدة.`);
-    return { ok: true };
-  };
+  // Show LoadingScreen while connectivity check is running
+  if (!connectivityChecked) {
+    return <LoadingScreen />;
+  }
 
-  // Qittat actions
-  const handleCreateQitta = (qitta: Omit<Qitta, 'id'>) => {
-    const newQ: Qitta = { ...qitta, id: `qit-${Date.now()}` };
-    setQittat((prev) => [newQ, ...prev]);
-    notify(`تم إنشاء "${qitta.name}" بنجاح.`);
-  };
-
-  const handleRecordParticipantPayment = (
-    qittaId: string,
-    memberId: string,
-    amountPaidNow: number
-  ) => {
-    if (toHalalas(amountPaidNow) <= 0) return;
-    setQittat((prev) =>
-      prev.map((q) => {
-        if (q.id !== qittaId) return q;
-        const nextParticipants = q.participants.map((p) => {
-          if (p.memberId !== memberId) return p;
-          const totalPaid = Math.min(p.shareAmount, addCurrency(p.paidAmount, amountPaidNow));
-          const status: QittaParticipantStatus =
-            toHalalas(totalPaid) >= toHalalas(p.shareAmount)
-              ? 'سدد كامل المبلغ'
-              : toHalalas(totalPaid) > 0
-                ? 'دفع جزئياً'
-                : 'لم يدفع';
-          return { ...p, paidAmount: totalPaid, status };
-        });
-        const allPaid = nextParticipants.every(
-          (p) => toHalalas(p.paidAmount) >= toHalalas(p.shareAmount)
-        );
-        return {
-          ...q,
-          participants: nextParticipants,
-          status: allPaid ? ('مكتملة' as const) : ('قيد التحصيل' as const),
-        };
-      })
-    );
-    notify('تم تسجيل دفعة المشارك في القطة بنجاح.');
-  };
-
-  // Marriage aid actions
-  const handleAddMarriageAid = (aid: Omit<MarriageAid, 'id'>) => {
-    const newAid: MarriageAid = { ...aid, id: `mar-${Date.now()}` };
-    setMarriageAids((prev) => [newAid, ...prev]);
-    notify(`تم تسجيل معونة زواج للعضو "${aid.memberName}".`);
-  };
-
-  const handleDisburseAid = (aidId: string) => {
-    const today = getTodayIsoDate();
-    setMarriageAids((prev) =>
-      prev.map((a) =>
-        a.id === aidId ? { ...a, status: 'تم الصرف', disbursementDate: today } : a
-      )
-    );
-    notify('تم اعتماد صرف معونة الزواج وتحديث السجل.');
-  };
-
-  // Expense actions
-  const totalFundRevenue = fromHalalas(
-    payments.reduce((acc, p) => acc + toHalalas(p.amount), 0)
-  );
-
-  const handleAddExpense = (exp: Omit<Expense, 'id' | 'operationNumber' | 'balanceBefore' | 'balanceAfter' | 'recordedBy'>) => {
-    const nextSeq =
-      expenses.reduce((max, e) => {
-        const parts = e.operationNumber.split('-');
-        const num = Number(parts[parts.length - 1]);
-        return Number.isFinite(num) ? Math.max(max, num) : max;
-      }, 41) + 1;
-
-    const newExp: Expense = {
-      ...exp,
-      id: `exp-${Date.now()}`,
-      operationNumber: `EXP-${exp.year}-${String(nextSeq).padStart(4, '0')}`,
-      balanceBefore: 0,
-      balanceAfter: 0,
-      recordedBy: currentUser.name,
-    };
-
-    const nextExpenses = recalculateExpensesRunningBalance(
-      [newExp, ...expenses],
-      totalFundRevenue
-    );
-    setExpenses(nextExpenses);
-    notify(`تم تسجيل المصروف "${exp.title}" وتحديث رصيد الصندوق.`);
-  };
-
-  const handleUpdateExpense = (updated: Expense) => {
-    const nextExpenses = recalculateExpensesRunningBalance(
-      expenses.map((e) => (e.id === updated.id ? updated : e)),
-      totalFundRevenue
-    );
-    setExpenses(nextExpenses);
-    notify(`تم تحديث بيانات المصروف "${updated.title}" وإعادة احتساب الأرصدة.`);
-  };
-
-  // User actions
-  const handleAddUser = (u: Omit<SystemUser, 'id' | 'createdAt'>): { ok: boolean; error?: string } => {
-    if (users.some((ex) => ex.username.toLowerCase() === u.username.trim().toLowerCase())) {
-      return { ok: false, error: 'اسم المستخدم مسجل مسبقاً.' };
-    }
-    const newU: SystemUser = {
-      ...u,
-      username: u.username.trim(),
-      id: `usr-${Date.now()}`,
-      createdAt: getTodayIsoDate(),
-    };
-    setUsers((prev) => [...prev, newU]);
-    notify(`تم إنشاء حساب المستخدم "${u.name}" بنجاح.`);
-    return { ok: true };
-  };
-
-  const handleUpdateUser = (updated: SystemUser): { ok: boolean; error?: string } => {
-    if (
-      users.some(
-        (ex) =>
-          ex.id !== updated.id &&
-          ex.username.toLowerCase() === updated.username.trim().toLowerCase()
-      )
-    ) {
-      return { ok: false, error: 'اسم المستخدم مستخدم من حساب آخر.' };
-    }
-    setUsers((prev) => prev.map((u) => (u.id === updated.id ? updated : u)));
-    if (currentUser.id === updated.id) {
-      setCurrentUser(updated);
-    }
-    notify(`تم تحديث حساب وصلاحيات "${updated.name}".`);
-    return { ok: true };
-  };
-
-  const handleToggleUserStatus = (userId: string) => {
-    if (userId === currentUser.id) {
-      notify('لا يمكنك تعطيل حسابك الشخصي أثناء تسجيل الدخول.', 'warning');
-      return;
-    }
-    setUsers((prev) =>
-      prev.map((u) =>
-        u.id === userId ? { ...u, status: u.status === 'نشط' ? 'معطل' : 'نشط' } : u
-      )
-    );
-    notify('تم تحديث حالة حساب المستخدم.');
-  };
-
-  if (!isAuthenticated) {
+  if (loading) {
     return (
-      <LoginPage
-        users={users}
-        membersCount={members.length}
-        groupsCount={groups.length}
-        onLogin={(matchedUser) => {
-          setCurrentUser(matchedUser);
-          setIsAuthenticated(true);
-          const defaultPage = matchedUser.permissions.includes('dashboard')
-            ? 'dashboard'
-            : matchedUser.permissions[0] ?? 'qittat';
-          setActivePage(defaultPage);
-        }}
-      />
+      <div className="min-h-screen flex items-center justify-center bg-[#F5F7FA]">
+        <div className="flex flex-col items-center gap-4">
+          <div className="w-8 h-8 border-4 border-[#2878C8] border-t-transparent rounded-full animate-spin" />
+          <p className="text-sm text-[#748399]">جاري التحقق من الجلسة...</p>
+        </div>
+      </div>
+    );
+  }
+
+  if (!user) {
+    return (
+      <Routes>
+        <Route path="/login" element={<LoginPage />} />
+        <Route path="*" element={<Navigate to="/login" replace />} />
+      </Routes>
     );
   }
 
   const scopedOverdueCount =
-    currentUser.role === 'رئيس المجموعة' && currentUser.groupId
+    user.role === 'رئيس المجموعة' && user.groupId
       ? members.filter(
           (m) =>
-            m.groupId === currentUser.groupId &&
+            m.groupId === user.groupId &&
             m.memberStatus === 'نشط' &&
             m.subscriptionStatus !== 'مسدد'
         ).length
@@ -734,21 +280,15 @@ export default function App() {
       ? members.find((m) => m.id === selectedMemberId)?.name
       : undefined;
 
-  const handleLogout = () => {
-    setIsAuthenticated(false);
-    setMobileMenuOpen(false);
-    setSelectedMemberId(null);
-  };
-
   return (
     <div className="min-h-screen bg-[#F5F7FA] text-[#172B45]">
       <Sidebar
         activePage={activePage}
-        allowedPages={currentUser.permissions}
+        allowedPages={user.permissions}
         onNavigate={handleNavigate}
         onLogout={handleLogout}
-        userName={currentUser.name}
-        userRole={currentUser.role}
+        userName={user.name}
+        userRole={user.role}
         mobileOpen={mobileMenuOpen}
         onCloseMobile={() => setMobileMenuOpen(false)}
         overdueCount={scopedOverdueCount}
@@ -765,7 +305,7 @@ export default function App() {
           members={members}
           payments={payments}
           marriageAids={marriageAids}
-          currentUser={currentUser}
+          currentUser={user}
         />
 
         <main className="flex-1 p-3.5 sm:p-6 pb-20 lg:pb-8 max-w-[1440px] w-full mx-auto">
@@ -777,7 +317,7 @@ export default function App() {
               subscriptions={subscriptions}
               payments={payments}
               expenses={expenses}
-              currentUser={currentUser}
+              currentUser={user}
               onNavigate={handleNavigate}
               onSelectMember={handleSelectMemberFromAnywhere}
             />
@@ -792,12 +332,12 @@ export default function App() {
               payments={payments}
               qittat={qittat}
               marriageAids={marriageAids}
-              currentUser={currentUser}
+              currentUser={user}
               selectedMemberId={selectedMemberId}
               onSelectMember={setSelectedMemberId}
-              onAddMember={handleAddMember}
-              onUpdateMember={handleUpdateMember}
-              onToggleArchiveMember={handleToggleArchiveMember}
+              onAddMember={handlers.handleAddMember}
+              onUpdateMember={handlers.handleUpdateMember}
+              onToggleArchiveMember={handlers.handleToggleArchiveMember}
             />
           )}
 
@@ -805,14 +345,19 @@ export default function App() {
             <GroupsPage
               groups={groups}
               members={members}
-              users={users}
+              users={usersList}
               subscriptions={subscriptions}
               yearConfigs={yearConfigs}
-              currentUser={currentUser}
-              onCreateGroup={handleCreateGroup}
-              onUpdateGroup={handleUpdateGroup}
-              onChangeGroupLeader={handleChangeGroupLeader}
-              onAssignMemberToGroup={handleAssignMemberToGroup}
+              currentUser={user}
+              onCreateGroup={handlers.handleCreateGroup}
+              onUpdateGroup={handlers.handleUpdateGroup}
+              onChangeGroupLeader={handlers.handleChangeGroupLeader}
+              onAssignMemberToGroup={handlers.handleAssignMemberToGroup}
+              onRemoveMemberFromGroup={handlers.handleRemoveMemberFromGroup}
+              onBatchMoveMembers={handlers.handleBatchMoveMembers}
+              onArchiveGroup={handlers.handleArchiveGroup}
+              onRestoreGroup={handlers.handleRestoreGroup}
+              onDeleteGroup={handlers.handleDeleteGroup}
               onSelectMember={handleSelectMemberFromAnywhere}
             />
           )}
@@ -822,11 +367,14 @@ export default function App() {
               members={members}
               yearConfigs={yearConfigs}
               subscriptions={subscriptions}
-              currentUser={currentUser}
-              onAddYearConfig={handleAddYearConfig}
-              onUpdateYearConfig={handleUpdateYearConfig}
-              onToggleMonthStatus={handleToggleMonthStatus}
-              onUpdateSubscriptionDetails={handleUpdateSubscriptionDetails}
+              dues={dues}
+              currentUser={user}
+              onAddYearConfig={handlers.handleAddYearConfig}
+              onUpdateYearConfig={handlers.handleUpdateYearConfig}
+              onToggleMonthStatus={handlers.handleToggleMonthStatus}
+              onUpdateSubscriptionDetails={handlers.handleUpdateSubscriptionDetails}
+              onCreateDuesForYear={handlers.handleCreateDuesForYear}
+              onRefreshDues={handlers.handleRefreshDues}
               onSelectMember={handleSelectMemberFromAnywhere}
             />
           )}
@@ -838,8 +386,11 @@ export default function App() {
               groups={groups}
               yearConfigs={yearConfigs}
               subscriptions={subscriptions}
-              onAddPayment={handleAddPayment}
-              onUpdatePayment={handleUpdatePayment}
+              dues={dues}
+              currentUser={user}
+              onAddPayment={handlers.handleRecordPaymentAtomic}
+              onUpdatePayment={handlers.handleUpdatePayment}
+              onRefreshPayments={handlers.handleRefreshPayments}
               onSelectMember={handleSelectMemberFromAnywhere}
             />
           )}
@@ -848,9 +399,9 @@ export default function App() {
             <OverduePage
               members={members}
               groups={groups}
-              subscriptions={subscriptions}
+              dues={dues}
               yearConfigs={yearConfigs}
-              currentUser={currentUser}
+              currentUser={user}
               onSelectMember={handleSelectMemberFromAnywhere}
               onNavigate={handleNavigate}
             />
@@ -860,9 +411,11 @@ export default function App() {
             <QittatPage
               qittat={qittat}
               members={members}
-              users={users}
-              onCreateQitta={handleCreateQitta}
-              onRecordParticipantPayment={handleRecordParticipantPayment}
+              memberDirectory={memberDirectory}
+              users={usersList}
+              currentUser={user}
+              onCreateQitta={handlers.handleCreateQitta}
+              onRecordParticipantPayment={handlers.handleRecordParticipantPayment}
             />
           )}
 
@@ -870,8 +423,8 @@ export default function App() {
             <MarriageAidPage
               marriageAids={marriageAids}
               members={members}
-              onAddMarriageAid={handleAddMarriageAid}
-              onDisburseAid={handleDisburseAid}
+              onAddMarriageAid={handlers.handleAddMarriageAid}
+              onDisburseAid={handlers.handleDisburseAid}
               onSelectMember={handleSelectMemberFromAnywhere}
             />
           )}
@@ -880,10 +433,11 @@ export default function App() {
             <ExpensesPage
               expenses={expenses}
               payments={payments}
+              cashTransactions={cashTransactions}
               yearConfigs={yearConfigs}
-              currentUser={currentUser}
-              onAddExpense={handleAddExpense}
-              onUpdateExpense={handleUpdateExpense}
+              currentUser={user}
+              onAddExpense={handlers.handleAddExpense}
+              onUpdateExpense={handlers.handleUpdateExpense}
             />
           )}
 
@@ -897,36 +451,71 @@ export default function App() {
               expenses={expenses}
               qittat={qittat}
               marriageAids={marriageAids}
-              settings={settings}
-              currentUser={currentUser}
+              settings={settings ?? {
+                fundName: 'صندوق الإشراف',
+                subName: 'ذوي محسن',
+                currency: 'ر.س',
+                city: 'الرياض',
+                notifyOnPayment: true,
+                notifyOnOverdue: true,
+                notifyOnMarriageAid: true,
+                monthlyReminderDay: 25,
+                compactTables: false,
+              }}
+              currentUser={user}
               onNotify={(msg) => notify(msg, 'info')}
             />
           )}
 
           {activePage === 'users' && (
             <UsersPage
-              users={users}
+              users={usersList}
               groups={groups}
-              onAddUser={handleAddUser}
-              onUpdateUser={handleUpdateUser}
-              onToggleUserStatus={handleToggleUserStatus}
+              onAddUser={handlers.handleAddUser}
+              onUpdateUser={handlers.handleUpdateUser}
+              onToggleUserStatus={handlers.handleToggleUserStatus}
             />
           )}
 
           {activePage === 'settings' && (
             <SettingsPage
-              settings={settings}
+              settings={settings ?? {
+                fundName: 'صندوق الإشراف',
+                subName: 'ذوي محسن',
+                currency: 'ر.س',
+                city: 'الرياض',
+                notifyOnPayment: true,
+                notifyOnOverdue: true,
+                notifyOnMarriageAid: true,
+                monthlyReminderDay: 25,
+                compactTables: false,
+              }}
               yearConfigs={yearConfigs}
               groups={groups}
-              users={users}
-              currentUser={currentUser}
+              users={usersList}
+              currentUser={user}
               onSaveSettings={(next) => {
                 setSettings(next);
                 notify('تم حفظ إعدادات الصندوق بنجاح.');
               }}
-              onUpdateYearConfig={handleUpdateYearConfig}
+              onUpdateYearConfig={handlers.handleUpdateYearConfig}
               onNavigate={handleNavigate}
               onNotify={(msg, type = 'info') => notify(msg, type)}
+            />
+          )}
+
+          {activePage === 'audit-logs' && (
+            <AuditLogsPage
+              auditLogs={auditLogs}
+              currentUser={user}
+              onNavigate={handleNavigate}
+            />
+          )}
+
+          {activePage === 'cash-transactions' && (
+            <CashTransactionsPage
+              currentUser={user}
+              onNavigate={handleNavigate}
             />
           )}
         </main>
@@ -934,12 +523,20 @@ export default function App() {
 
       <MobileBottomNav
         activePage={activePage}
-        allowedPages={currentUser.permissions}
+        allowedPages={user.permissions}
         onNavigate={handleNavigate}
         onOpenMenu={() => setMobileMenuOpen(true)}
       />
 
       <ToastBanner toast={toast} onDismiss={() => setToast(null)} />
     </div>
+  );
+}
+
+export default function App() {
+  return (
+    <AuthProvider>
+      <AppContent />
+    </AuthProvider>
   );
 }

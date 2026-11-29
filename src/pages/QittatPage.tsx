@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useState, useEffect } from 'react';
 import {
   Plus,
   Coins,
@@ -11,7 +11,7 @@ import {
   CheckCircle2,
   AlertCircle,
 } from 'lucide-react';
-import { Member, Qitta, QittaParticipant, QittaStatus, SystemUser } from '../types';
+import { Member, MemberDirectoryEntry, Qitta, QittaParticipant, QittaStatus, SystemUser } from '../types';
 import { Modal, PageHeader, StatCard, StatusIndicator } from '../components/ui/SharedUI';
 import {
   addCurrency,
@@ -26,15 +26,19 @@ import {
 export function QittatPage({
   qittat,
   members,
+  memberDirectory,
   users,
+  currentUser,
   onCreateQitta,
   onRecordParticipantPayment,
 }: {
   qittat: Qitta[];
   members: Member[];
+  memberDirectory?: MemberDirectoryEntry[];
   users: SystemUser[];
+  currentUser: SystemUser;
   onCreateQitta: (qitta: Omit<Qitta, 'id'>) => void;
-  onRecordParticipantPayment: (qittaId: string, memberId: string, paidAmount: number) => void;
+  onRecordParticipantPayment: (qittaId: string, memberId: string, amountPaidNow: number) => Promise<{ ok: boolean; error?: string }>;
 }) {
   const [selectedQittaId, setSelectedQittaId] = useState<string | null>(null);
   const [createOpen, setCreateOpen] = useState(false);
@@ -70,6 +74,37 @@ export function QittatPage({
       null
     );
   }, [users]);
+
+  // Determine member data source based on user role
+  // Cat managers (qittat permission only) see limited member_directory
+  // Admins see full members
+  const isCatManager = currentUser.permissions.includes('qittat') && currentUser.role !== 'مدير الصندوق';
+  const memberDataSource = useMemo(() => {
+    if (isCatManager && memberDirectory) {
+      return memberDirectory.map(m => ({
+        id: m.id,
+        name: m.name,
+        memberStatus: m.memberStatus,
+        groupId: m.groupId,
+        groupName: m.groupName,
+        nationalId: '',
+        birthDate: '',
+        serial: 0,
+        joinDate: '',
+        subscriptionStatus: 'متأخر' as const,
+      }));
+    }
+    return members;
+  }, [isCatManager, memberDirectory, members]);
+
+  // Initialize selectedParticipantIds after memberDataSource is available
+  useEffect(() => {
+    if (selectedParticipantIds.length === 0 && memberDataSource.length > 0) {
+      setSelectedParticipantIds(
+        memberDataSource.filter((m) => m.memberStatus === 'نشط').slice(0, 5).map((m) => m.id)
+      );
+    }
+  }, [memberDataSource, selectedParticipantIds.length]);
 
   const equalSharesPreview = useMemo(() => {
     const shares = distributeAmountExactly(totalAmount, selectedParticipantIds.length);
@@ -333,9 +368,7 @@ export function QittatPage({
                         {formatCurrency(p.paidAmount)}
                       </td>
                       <td
-                        className={`py-3.5 px-4 font-bold tabular-nums whitespace-nowrap ${
-                          rem > 0 ? 'text-[#DC5555]' : 'text-[#748399]'
-                        }`}
+                        className={'py-3.5 px-4 font-bold tabular-nums whitespace-nowrap ' + (rem > 0 ? 'text-[#DC5555]' : 'text-[#748399]')}
                       >
                         {formatCurrency(rem)}
                       </td>
@@ -420,9 +453,7 @@ export function QittatPage({
                   <div>
                     <div className="text-[#748399]">المتبقي</div>
                     <div
-                      className={`font-bold mt-0.5 ${
-                        rem > 0 ? 'text-[#DC5555]' : 'text-[#748399]'
-                      }`}
+                      className={'font-bold mt-0.5 ' + (rem > 0 ? 'text-[#DC5555]' : 'text-[#748399]')}
                     >
                       {formatCurrency(rem)}
                     </div>
@@ -441,7 +472,7 @@ export function QittatPage({
                     تسجيل دفعة
                   </button>
                 ) : (
-                  <div className="w-full h-9 rounded-lg bg-[#16A36A]/10 text-[#16A36A] text-xs font-bold flex items-center justify-center gap-1.5">
+                  <div className="w-full h-9 rounded-lg bg-[#16A36A] text-[#16A36A] text-xs font-bold flex items-center justify-center gap-1.5">
                     <CheckCircle2 className="w-4 h-4" />
                     <span>سدد كامل المبلغ</span>
                   </div>
@@ -451,7 +482,7 @@ export function QittatPage({
           })}
         </div>
 
-        {/* Participant Partial/Full Payment Modal */}
+        {/* Participant Partial / Full Payment Modal */}
         <Modal
           isOpen={Boolean(payModalParticipant)}
           onClose={() => setPayModalParticipant(null)}
@@ -523,7 +554,7 @@ export function QittatPage({
                 </div>
 
                 {payError && (
-                  <div className="p-2.5 rounded-xl bg-[#DC5555]/10 text-[#DC5555] text-xs font-semibold flex items-center gap-2">
+                  <div className="p-2.5 rounded-xl bg-[#DC5555] text-[#DC5555] text-xs font-semibold flex items-center gap-2">
                     <AlertCircle className="w-4 h-4 shrink-0" />
                     <span>{payError}</span>
                   </div>
@@ -713,9 +744,7 @@ export function QittatPage({
                     <div className="flex items-center justify-between">
                       <span className="text-[#748399]">المبلغ المتبقي</span>
                       <span
-                        className={`font-bold tabular-nums ${
-                          remaining > 0 ? 'text-[#DC5555]' : 'text-[#748399]'
-                        }`}
+                        className={'font-bold tabular-nums ' + (remaining > 0 ? 'text-[#DC5555]' : 'text-[#748399]')}
                       >
                         {formatCurrency(remaining)}
                       </span>
@@ -807,22 +836,14 @@ export function QittatPage({
                 <button
                   type="button"
                   onClick={() => handleModeSwitch('equal')}
-                  className={`h-11 rounded-xl text-xs font-bold border transition-colors cursor-pointer ${
-                    distributionMode === 'equal'
-                      ? 'bg-[#2878C8] text-white border-[#2878C8]'
-                      : 'bg-white text-[#172B45] border-slate-200'
-                  }`}
+                  className={'h-11 rounded-xl text-xs font-bold border transition-colors cursor-pointer ' + (distributionMode === 'equal' ? 'bg-[#2878C8] text-white border-[#2878C8]' : 'bg-white text-[#172B45] border-slate-200')}
                 >
                   توزيع متساوي
                 </button>
                 <button
                   type="button"
                   onClick={() => handleModeSwitch('custom')}
-                  className={`h-11 rounded-xl text-xs font-bold border transition-colors cursor-pointer ${
-                    distributionMode === 'custom'
-                      ? 'bg-[#2878C8] text-white border-[#2878C8]'
-                      : 'bg-white text-[#172B45] border-slate-200'
-                  }`}
+                  className={'h-11 rounded-xl text-xs font-bold border transition-colors cursor-pointer ' + (distributionMode === 'custom' ? 'bg-[#2878C8] text-white border-[#2878C8]' : 'bg-white text-[#172B45] border-slate-200')}
                 >
                   توزيع مخصص
                 </button>
@@ -862,9 +883,7 @@ export function QittatPage({
               {selectedParticipantIds.length > 0 && distributionMode === 'custom' && (
                 <div className="flex items-center gap-2 text-xs">
                   <span
-                    className={`font-bold tabular-nums ${
-                      toHalalas(customDiff) === 0 ? 'text-[#16A36A]' : 'text-[#DC5555]'
-                    }`}
+                    className={'font-bold tabular-nums ' + (toHalalas(customDiff) === 0 ? 'text-[#16A36A]' : 'text-[#DC5555]')}
                   >
                     {toHalalas(customDiff) === 0
                       ? 'المجموع متطابق ✓'
@@ -889,11 +908,7 @@ export function QittatPage({
                     key={m.id}
                     type="button"
                     onClick={() => toggleParticipant(m.id)}
-                    className={`h-9 px-2.5 rounded-lg text-xs font-semibold text-right border transition-colors cursor-pointer truncate ${
-                      checked
-                        ? 'bg-[#2878C8] text-white border-[#2878C8]'
-                        : 'bg-white text-[#172B45] border-slate-200'
-                    }`}
+                    className={'h-9 px-2.5 rounded-lg text-xs font-semibold text-right border transition-colors cursor-pointer truncate ' + (checked ? 'bg-[#2878C8] text-white border-[#2878C8]' : 'bg-white text-[#172B45] border-slate-200')}
                   >
                     {m.name}
                   </button>
@@ -935,7 +950,7 @@ export function QittatPage({
           </div>
 
           {createError && (
-            <div className="p-3 rounded-xl bg-[#DC5555]/10 text-[#DC5555] text-xs font-semibold flex items-center gap-2">
+            <div className="p-3 rounded-xl bg-[#DC5555] text-[#DC5555] text-xs font-semibold flex items-center gap-2">
               <AlertCircle className="w-4 h-4 shrink-0" />
               <span>{createError}</span>
             </div>

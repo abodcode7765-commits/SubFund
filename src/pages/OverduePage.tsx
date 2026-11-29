@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useMemo } from 'react';
 import {
   AlertOctagon,
   Users,
@@ -7,28 +7,27 @@ import {
   Search,
   CheckCircle2,
   ShieldAlert,
+  Filter,
+  X,
 } from 'lucide-react';
 import {
   Group,
   Member,
-  MemberYearSubscription,
   PageId,
   SystemUser,
   YearConfig,
+  Due,
 } from '../types';
 import { EmptyState, PageHeader, StatCard, StatusIndicator } from '../components/ui/SharedUI';
 import {
   addCurrency,
-  computeMemberYearTotals,
   formatCurrency,
-  isSubscriptionRowOverdue,
-  toHalalas,
 } from '../utils/formatters';
 
 export function OverduePage({
   members,
   groups,
-  subscriptions,
+  dues,
   yearConfigs,
   currentUser,
   onSelectMember,
@@ -36,7 +35,7 @@ export function OverduePage({
 }: {
   members: Member[];
   groups: Group[];
-  subscriptions: MemberYearSubscription[];
+  dues: Due[];
   yearConfigs: YearConfig[];
   currentUser: SystemUser;
   onSelectMember: (memberId: string) => void;
@@ -53,54 +52,103 @@ export function OverduePage({
   const [statusFilter, setStatusFilter] = useState<string>('all');
   const [memberSearch, setMemberSearch] = useState<string>('');
 
-  // Build per-(member, year) overdue records so arrears in older years (e.g. 1447) NEVER merge or disappear
-  const allOverdueRows = scopedMembers.flatMap((member) => {
-    const memberSubs = subscriptions.filter((s) => s.memberId === member.id);
-    return memberSubs
-      .map((sub) => {
-        const cfg = yearConfigs.find((y) => y.year === sub.year);
-        const totals = computeMemberYearTotals(sub, cfg);
-        const statusLabel =
-          toHalalas(totals.totalPaid) > 0 ? ('مسدد جزئياً' as const) : ('متأخر' as const);
-        return { member, year: sub.year, sub, totals, statusLabel };
-      })
-      .filter((row) => isSubscriptionRowOverdue(row.sub, row.totals, row.year));
-  });
+  // Get overdue dues for scoped members
+  const scopedMemberIds = new Set(scopedMembers.map(m => m.id));
+  const overdueDues = dues.filter(d => 
+    scopedMemberIds.has(d.memberId) &&
+    d.amountRemaining > 0 &&
+    d.status !== 'paid' &&
+    d.status !== 'upcoming'
+  );
 
-  const filteredRows = allOverdueRows
-    .filter((row) => {
+  // Group by member + year
+  const overdueGroups = useMemo(() => {
+    const groups = new Map<string, {
+      member: Member;
+      year: number;
+      dues: Due[];
+      totalRemaining: number;
+      totalDue: number;
+      totalPaid: number;
+      foundingRemaining: number;
+      overdueMonths: string[];
+      foundingStatus: string;
+    }>();
+
+    for (const due of overdueDues) {
+      const member = scopedMembers.find(m => m.id === due.memberId);
+      if (!member) continue;
+
+      const key = `${due.memberId}_${due.year}`;
+      if (!groups.has(key)) {
+        groups.set(key, {
+          member,
+          year: due.year,
+          dues: [],
+          totalRemaining: 0,
+          totalDue: 0,
+          totalPaid: 0,
+          foundingRemaining: 0,
+          overdueMonths: [],
+          foundingStatus: 'paid',
+        });
+      }
+
+      const group = groups.get(key)!;
+      group.dues.push(due);
+      group.totalRemaining += due.amountRemaining;
+      group.totalDue += due.amountDue;
+      group.totalPaid += due.amountPaid;
+
+      if (due.type === 'founding') {
+        group.foundingRemaining += due.amountRemaining;
+        group.foundingStatus = due.status;
+      } else if (due.type === 'monthly' && due.status !== 'paid') {
+        const monthNames = ['يناير', 'فبراير', 'مارس', 'أبريل', 'مايو', 'يونيو', 'يوليو', 'أغسطس', 'سبتمبر', 'أكتوبر', 'نوفمبر', 'ديسمبر'];
+        group.overdueMonths.push(monthNames[due.monthKey ?? 0] ?? `شهر ${(due.monthKey ?? 0) + 1}`);
+      }
+    }
+
+    return Array.from(groups.values());
+  }, [overdueDues, scopedMembers]);
+
+  const filteredGroups = overdueGroups
+    .filter((group) => {
       const q = memberSearch.trim();
       const matchesSearch =
         !q ||
-        row.member.name.includes(q) ||
-        row.member.nationalId.includes(q) ||
-        row.member.groupName.includes(q);
-      const matchesYear = yearFilter === 'all' || String(row.year) === yearFilter;
-      const matchesGroup = groupFilter === 'all' || row.member.groupId === groupFilter;
-      const matchesStatus = statusFilter === 'all' || row.statusLabel === statusFilter;
+        group.member.name.includes(q) ||
+        group.member.nationalId.includes(q) ||
+        group.member.groupName.includes(q);
+      const matchesYear = yearFilter === 'all' || String(group.year) === yearFilter;
+      const matchesGroup = groupFilter === 'all' || group.member.groupId === groupFilter;
+      const statusLabel = group.totalPaid > 0 ? 'مسدد جزئياً' : 'متأخر';
+      const matchesStatus = statusFilter === 'all' || statusLabel === statusFilter;
       return matchesSearch && matchesYear && matchesGroup && matchesStatus;
     })
     .sort((a, b) => {
       if (b.year !== a.year) return b.year - a.year;
-      return b.totals.remaining - a.totals.remaining;
+      return b.totalRemaining - a.totalRemaining;
     });
 
-  const totalOverdueSum = addCurrency(...filteredRows.map((r) => r.totals.remaining));
-  const uniqueOverdueMembers = new Set(filteredRows.map((r) => r.member.id)).size;
-  const highestOverdue = filteredRows.reduce(
-    (max, r) => Math.max(max, r.totals.remaining),
+  const totalOverdueSum = addCurrency(...filteredGroups.map((g) => g.totalRemaining));
+  const uniqueOverdueMembers = new Set(filteredGroups.map((g) => g.member.id)).size;
+  const highestOverdue = filteredGroups.reduce(
+    (max, g) => Math.max(max, g.totalRemaining),
     0
   );
 
   const groupCounts: Record<string, number> = {};
-  filteredRows.forEach((r) => {
-    groupCounts[r.member.groupName] = addCurrency(
-      groupCounts[r.member.groupName] || 0,
-      r.totals.remaining
+  filteredGroups.forEach((g) => {
+    groupCounts[g.member.groupName] = addCurrency(
+      groupCounts[g.member.groupName] || 0,
+      g.totalRemaining
     );
   });
   const topOverdueGroup =
     Object.entries(groupCounts).sort((a, b) => b[1] - a[1])[0]?.[0] ?? 'لا يوجد';
+
+  const hasFilters = yearFilter !== 'all' || groupFilter !== 'all' || statusFilter !== 'all' || memberSearch.trim();
 
   return (
     <div className="space-y-5 sm:space-y-6">
@@ -108,15 +156,32 @@ export function OverduePage({
         title="المتأخرات"
         description="متابعة المتأخرات لكل عضو وسنة مالية بشكل مستقل (رسوم التأسيس والأشهر غير المسددة)."
         action={
-          currentUser.permissions.includes('payments') ? (
-            <button
-              type="button"
-              onClick={() => onNavigate('payments')}
-              className="w-full sm:w-auto h-10 px-4 rounded-xl bg-[#2878C8] hover:bg-[#123B70] text-white text-sm font-semibold transition-colors cursor-pointer"
-            >
-              الانتقال لتسجيل سداد
-            </button>
-          ) : undefined
+          <>
+            {hasFilters && (
+              <button
+                type="button"
+                onClick={() => {
+                  setYearFilter('all');
+                  setGroupFilter('all');
+                  setStatusFilter('all');
+                  setMemberSearch('');
+                }}
+                className="w-full sm:w-auto h-10 px-4 rounded-xl bg-white border border-slate-200 hover:border-[#DC5555] text-[#DC5555] text-sm font-semibold transition-colors cursor-pointer flex items-center gap-1.5"
+              >
+                <X className="w-4 h-4" />
+                <span>مسح الفلاتر</span>
+              </button>
+            )}
+            {currentUser.permissions.includes('payments') && (
+              <button
+                type="button"
+                onClick={() => onNavigate('payments')}
+                className="w-full sm:w-auto h-10 px-4 rounded-xl bg-[#2878C8] hover:bg-[#123B70] text-white text-sm font-semibold transition-colors cursor-pointer"
+              >
+                الانتقال لتسجيل سداد
+              </button>
+            )}
+          </>
         }
       />
 
@@ -141,7 +206,7 @@ export function OverduePage({
         <StatCard
           title="عدد الأعضاء المتأخرين"
           value={`${uniqueOverdueMembers} عضو`}
-          subtitle={`${filteredRows.length} سجل سنة مالية غير مكتمل`}
+          subtitle={`${filteredGroups.length} سجل سنة مالية غير مكتمل`}
           icon={Users}
           accent="amber"
         />
@@ -162,7 +227,7 @@ export function OverduePage({
       </div>
 
       {/* Filters */}
-      <div className="bg-white rounded-xl border border-slate-200/80 p-4 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+      <div className="bg-white rounded-xl border border-slate-200/80 p-4 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
         <div className="relative">
           <Search className="w-4 h-4 text-[#748399] absolute right-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
           <input
@@ -213,7 +278,7 @@ export function OverduePage({
         </select>
       </div>
 
-      {filteredRows.length === 0 ? (
+      {filteredGroups.length === 0 ? (
         <EmptyState
           icon={CheckCircle2}
           title="لا توجد متأخرات مطابقة"
@@ -239,55 +304,58 @@ export function OverduePage({
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 text-sm">
-                  {filteredRows.map(({ member, year, totals, statusLabel }) => (
-                    <tr key={`${member.id}-${year}`} className="hover:bg-[#F8FAFC]">
-                      <td className="py-3.5 px-4 whitespace-nowrap">
-                        <button
-                          type="button"
-                          onClick={() => onSelectMember(member.id)}
-                          className="font-bold text-[#123B70] hover:text-[#2878C8] hover:underline cursor-pointer"
-                        >
-                          {member.name}
-                        </button>
-                      </td>
-                      <td className="py-3.5 px-4 text-xs text-[#172B45] whitespace-nowrap">
-                        {member.groupName}
-                      </td>
-                      <td className="py-3.5 px-4 text-xs font-bold text-[#123B70] tabular-nums">
-                        {year}
-                      </td>
-                      <td className="py-3.5 px-4 text-xs font-semibold tabular-nums whitespace-nowrap">
-                        {totals.foundingRemaining > 0 ? (
-                          <span className="text-[#DC5555]">
-                            {formatCurrency(totals.foundingRemaining)}
-                          </span>
-                        ) : (
-                          <span className="text-[#16A36A]">مسددة</span>
-                        )}
-                      </td>
-                      <td className="py-3.5 px-4 text-center font-bold text-[#DC5555] tabular-nums whitespace-nowrap">
-                        {totals.overdueMonths.length} شهر
-                      </td>
-                      <td className="py-3.5 px-4 text-xs text-[#748399] max-w-[200px]">
-                        {totals.overdueMonths.length > 0 ? totals.overdueMonths.join('، ') : '—'}
-                      </td>
-                      <td className="py-3.5 px-4 font-semibold tabular-nums whitespace-nowrap">
-                        {formatCurrency(totals.totalDue)}
-                      </td>
-                      <td className="py-3.5 px-4 font-semibold text-[#16A36A] tabular-nums whitespace-nowrap">
-                        {formatCurrency(totals.totalPaid)}
-                      </td>
-                      <td className="py-3.5 px-4 font-bold text-[#DC5555] tabular-nums whitespace-nowrap">
-                        {formatCurrency(totals.remaining)}
-                      </td>
-                      <td className="py-3.5 px-4 whitespace-nowrap">
-                        <StatusIndicator
-                          label={statusLabel}
-                          tone={statusLabel === 'متأخر' ? 'danger' : 'warning'}
-                        />
-                      </td>
-                    </tr>
-                  ))}
+                  {filteredGroups.map((group) => {
+                    const statusLabel = group.totalPaid > 0 ? 'مسدد جزئياً' : 'متأخر';
+                    return (
+                      <tr key={`${group.member.id}-${group.year}`} className="hover:bg-[#F8FAFC]">
+                        <td className="py-3.5 px-4 whitespace-nowrap">
+                          <button
+                            type="button"
+                            onClick={() => onSelectMember(group.member.id)}
+                            className="font-bold text-[#123B70] hover:text-[#2878C8] hover:underline cursor-pointer"
+                          >
+                            {group.member.name}
+                          </button>
+                        </td>
+                        <td className="py-3.5 px-4 text-xs text-[#172B45] whitespace-nowrap">
+                          {group.member.groupName}
+                        </td>
+                        <td className="py-3.5 px-4 text-xs font-bold text-[#123B70] tabular-nums">
+                          {group.year}
+                        </td>
+                        <td className="py-3.5 px-4 text-xs font-semibold tabular-nums whitespace-nowrap">
+                          {group.foundingRemaining > 0 ? (
+                            <span className="text-[#DC5555]">
+                              {formatCurrency(group.foundingRemaining)}
+                            </span>
+                          ) : (
+                            <span className="text-[#16A36A]">مسددة</span>
+                          )}
+                        </td>
+                        <td className="py-3.5 px-4 text-center font-bold text-[#DC5555] tabular-nums whitespace-nowrap">
+                          {group.overdueMonths.length} شهر
+                        </td>
+                        <td className="py-3.5 px-4 text-xs text-[#748399] max-w-[200px]">
+                          {group.overdueMonths.length > 0 ? group.overdueMonths.join('، ') : '—'}
+                        </td>
+                        <td className="py-3.5 px-4 font-semibold tabular-nums whitespace-nowrap">
+                          {formatCurrency(group.totalDue)}
+                        </td>
+                        <td className="py-3.5 px-4 font-semibold text-[#16A36A] tabular-nums whitespace-nowrap">
+                          {formatCurrency(group.totalPaid)}
+                        </td>
+                        <td className="py-3.5 px-4 font-bold text-[#DC5555] tabular-nums whitespace-nowrap">
+                          {formatCurrency(group.totalRemaining)}
+                        </td>
+                        <td className="py-3.5 px-4 whitespace-nowrap">
+                          <StatusIndicator
+                            label={statusLabel}
+                            tone={statusLabel === 'متأخر' ? 'danger' : 'warning'}
+                          />
+                        </td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
             </div>
@@ -295,55 +363,58 @@ export function OverduePage({
 
           {/* Mobile Cards */}
           <div className="md:hidden space-y-3">
-            {filteredRows.map(({ member, year, totals, statusLabel }) => (
-              <div
-                key={`${member.id}-${year}`}
-                className="bg-white rounded-xl border border-slate-200/80 p-4 space-y-2.5"
-              >
-                <div className="flex items-start justify-between gap-2">
-                  <div className="min-w-0">
-                    <button
-                      type="button"
-                      onClick={() => onSelectMember(member.id)}
-                      className="text-sm font-bold text-[#123B70] truncate block"
-                    >
-                      {member.name}
-                    </button>
-                    <div className="text-[11px] text-[#748399] truncate">
-                      {member.groupName} · <strong className="text-[#123B70] tabular-nums">سنة {year}</strong>
+            {filteredGroups.map((group) => {
+              const statusLabel = group.totalPaid > 0 ? 'مسدد جزئياً' : 'متأخر';
+              return (
+                <div
+                  key={`${group.member.id}-${group.year}`}
+                  className="bg-white rounded-xl border border-slate-200/80 p-4 space-y-2.5"
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <button
+                        type="button"
+                        onClick={() => onSelectMember(group.member.id)}
+                        className="text-sm font-bold text-[#123B70] truncate block"
+                      >
+                        {group.member.name}
+                      </button>
+                      <div className="text-[11px] text-[#748399] truncate">
+                        {group.member.groupName} · <strong className="text-[#123B70] tabular-nums">سنة {group.year}</strong>
+                      </div>
+                    </div>
+                    <StatusIndicator
+                      label={statusLabel}
+                      tone={statusLabel === 'متأخر' ? 'danger' : 'warning'}
+                    />
+                  </div>
+                  <div className="text-xs text-[#748399]">
+                    التأسيس المتبقي:{' '}
+                    <strong className="text-[#172B45] tabular-nums">
+                      {formatCurrency(group.foundingRemaining)}
+                    </strong>{' '}
+                    · الأشهر المتبقية:{' '}
+                    <strong className="text-[#DC5555] tabular-nums">
+                      {group.overdueMonths.length}
+                    </strong>
+                  </div>
+                  <div className="grid grid-cols-3 gap-2 p-2.5 rounded-lg bg-[#F8FAFC] text-center text-[11px] tabular-nums">
+                    <div>
+                      <div className="text-[#748399]">المستحق</div>
+                      <div className="font-bold text-[#172B45]">{formatCurrency(group.totalDue)}</div>
+                    </div>
+                    <div>
+                      <div className="text-[#748399]">المسدد</div>
+                      <div className="font-bold text-[#16A36A]">{formatCurrency(group.totalPaid)}</div>
+                    </div>
+                    <div>
+                      <div className="text-[#748399]">المتبقي</div>
+                      <div className="font-bold text-[#DC5555]">{formatCurrency(group.totalRemaining)}</div>
                     </div>
                   </div>
-                  <StatusIndicator
-                    label={statusLabel}
-                    tone={statusLabel === 'متأخر' ? 'danger' : 'warning'}
-                  />
                 </div>
-                <div className="text-xs text-[#748399]">
-                  التأسيس المتبقي:{' '}
-                  <strong className="text-[#172B45] tabular-nums">
-                    {formatCurrency(totals.foundingRemaining)}
-                  </strong>{' '}
-                  · الأشهر المتبقية:{' '}
-                  <strong className="text-[#DC5555] tabular-nums">
-                    {totals.overdueMonths.length}
-                  </strong>
-                </div>
-                <div className="grid grid-cols-3 gap-2 p-2.5 rounded-lg bg-[#F8FAFC] text-center text-[11px] tabular-nums">
-                  <div>
-                    <div className="text-[#748399]">المستحق</div>
-                    <div className="font-bold text-[#172B45]">{formatCurrency(totals.totalDue)}</div>
-                  </div>
-                  <div>
-                    <div className="text-[#748399]">المسدد</div>
-                    <div className="font-bold text-[#16A36A]">{formatCurrency(totals.totalPaid)}</div>
-                  </div>
-                  <div>
-                    <div className="text-[#748399]">المتبقي</div>
-                    <div className="font-bold text-[#DC5555]">{formatCurrency(totals.remaining)}</div>
-                  </div>
-                </div>
-              </div>
-            ))}
+              );
+            })}
           </div>
         </>
       )}

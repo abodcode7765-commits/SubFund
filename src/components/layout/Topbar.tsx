@@ -1,4 +1,4 @@
-import React, { useState, useRef, useEffect } from 'react';
+import React, { useState, useRef, useEffect, useCallback } from 'react';
 import { createPortal } from 'react-dom';
 import {
   Bell,
@@ -9,14 +9,13 @@ import {
   Settings,
   UserCheck,
   Calendar,
-  AlertCircle,
-  CheckCircle2,
-  HeartHandshake,
   X,
 } from 'lucide-react';
-import { MarriageAid, Member, PageId, PaymentRecord, SystemUser } from '../../types';
+import { Member, PageId, PaymentRecord, SystemUser } from '../../types';
 import { NAV_ITEMS } from './Sidebar';
 import { formatCurrency, getTodayArabicDate } from '../../utils/formatters';
+import { NotificationCenter } from '../ui/SharedUI';
+import { firestoreService } from '../../services/firestore';
 
 export function Topbar({
   activePage,
@@ -43,20 +42,33 @@ export function Topbar({
 }) {
   const [searchQuery, setSearchQuery] = useState('');
   const [searchFocused, setSearchFocused] = useState(false);
-  const [notifOpen, setNotifOpen] = useState(false);
+  const [notifCenterOpen, setNotifCenterOpen] = useState(false);
   const [userMenuOpen, setUserMenuOpen] = useState(false);
-  const [seenNotifKeys, setSeenNotifKeys] = useState<string[]>([]);
+  const [unreadCount, setUnreadCount] = useState(0);
 
   const notifRef = useRef<HTMLDivElement>(null);
   const userRef = useRef<HTMLDivElement>(null);
   const searchRef = useRef<HTMLDivElement>(null);
 
+  const loadUnreadCount = useCallback(async () => {
+    try {
+      const count = await firestoreService.getUnreadNotificationCount(currentUser.uid);
+      setUnreadCount(count);
+    } catch (error) {
+      console.error('Error loading unread count:', error);
+    }
+  }, [currentUser.uid]);
+
+  useEffect(() => {
+    loadUnreadCount();
+    // Refresh unread count every 30 seconds
+    const interval = setInterval(loadUnreadCount, 30000);
+    return () => clearInterval(interval);
+  }, [loadUnreadCount]);
+
   useEffect(() => {
     const handleClickOutside = (e: Event) => {
       const target = e.target as Node;
-      if (notifRef.current && !notifRef.current.contains(target)) {
-        setNotifOpen(false);
-      }
       if (userRef.current && !userRef.current.contains(target)) {
         setUserMenuOpen(false);
       }
@@ -66,9 +78,9 @@ export function Topbar({
     };
     const handleKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
-        setNotifOpen(false);
         setUserMenuOpen(false);
         setSearchFocused(false);
+        setNotifCenterOpen(false);
       }
     };
     document.addEventListener('pointerdown', handleClickOutside);
@@ -107,83 +119,22 @@ export function Topbar({
       ).slice(0, 3)
     : [];
 
-  // Dynamic real notifications scoped to currentUser permissions & group
-  const overdueMembersScoped = visibleMembers.filter(
-    (m) => m.memberStatus === 'نشط' && m.subscriptionStatus !== 'مسدد'
-  );
-  const latestScopedPayment = payments.find((p) => {
-    if (currentUser.role === 'رئيس المجموعة' && currentUser.groupId) {
-      return visibleMembers.some((m) => m.id === p.memberId);
-    }
-    return true;
-  });
-  const eligibleAid = marriageAids.find((a) => a.status === 'مستحقة');
-
-  const rawNotifications: {
-    id: string;
-    title: string;
-    desc: string;
-    time: string;
-    icon: React.ComponentType<{ className?: string }>;
-    tone: string;
-    target: PageId;
-  }[] = [];
-
-  if (overdueMembersScoped.length > 0 && currentUser.permissions.includes('overdue')) {
-    rawNotifications.push({
-      id: `overdue-${overdueMembersScoped.length}`,
-      title: 'تنبيه اشتراكات غير مسددة',
-      desc: `يوجد ${overdueMembersScoped.length} عضو لديهم مبالغ متبقية أو متأخرة.`,
-      time: 'تحديث مباشر',
-      icon: AlertCircle,
-      tone: 'text-[#DC5555] bg-[#DC5555]/10',
-      target: 'overdue',
-    });
-  }
-
-  if (latestScopedPayment && currentUser.permissions.includes('payments')) {
-    rawNotifications.push({
-      id: `payment-${latestScopedPayment.id}`,
-      title: 'أحدث عملية سداد مسجلة',
-      desc: `تم تسجيل سداد ${latestScopedPayment.memberName} بمبلغ ${formatCurrency(latestScopedPayment.amount)}.`,
-      time: latestScopedPayment.date,
-      icon: CheckCircle2,
-      tone: 'text-[#16A36A] bg-[#16A36A]/10',
-      target: 'payments',
-    });
-  }
-
-  if (eligibleAid && currentUser.permissions.includes('marriage-aid')) {
-    rawNotifications.push({
-      id: `aid-${eligibleAid.id}`,
-      title: 'معونة زواج مستحقة للصرف',
-      desc: `معونة العضو ${eligibleAid.memberName} جاهزة بمبلغ ${formatCurrency(eligibleAid.amount)}.`,
-      time: eligibleAid.dueDate,
-      icon: HeartHandshake,
-      tone: 'text-[#2878C8] bg-[#EAF3FC]',
-      target: 'marriage-aid',
-    });
-  }
-
-  const unreadCount = rawNotifications.filter((n) => !seenNotifKeys.includes(n.id)).length;
-
   return (
     <>
-      {notifOpen &&
+      {notifCenterOpen &&
         typeof document !== 'undefined' &&
         createPortal(
-          <div
-            className="fixed inset-0 z-[35] bg-[#123B70]/25 backdrop-blur-[3px] transition-opacity no-print"
-            onClick={() => setNotifOpen(false)}
-            aria-hidden="true"
+          <NotificationCenter
+            currentUser={{ uid: currentUser.id, ...currentUser }}
+            onNavigate={onNavigate}
+            onClose={() => setNotifCenterOpen(false)}
+            onSelectMember={onSelectMember}
           />,
           document.body
         )}
 
       <header
-        className={`sticky top-0 ${
-          notifOpen ? 'z-40' : 'z-30'
-        } bg-white/95 backdrop-blur-sm border-b border-slate-200/80 px-3 sm:px-6 h-[56px] lg:h-[68px] flex items-center justify-between gap-2 sm:gap-3 no-print`}
+        className={`sticky top-0 z-30 bg-white/95 backdrop-blur-sm border-b border-slate-200/80 px-3 sm:px-6 h-[56px] lg:h-[68px] flex items-center justify-between gap-2 sm:gap-3 no-print`}
       >
         {/* Right zone: Mobile trigger + Page title & Breadcrumb */}
         <div className="flex items-center gap-2 sm:gap-3 min-w-0">
@@ -236,7 +187,8 @@ export function Topbar({
               setSearchFocused(true);
             }}
             placeholder="ابحث عن عضو، رقم هوية، أو صفحة..."
-            className="w-full h-10 pr-10 pl-4 rounded-xl border border-slate-200 bg-[#F5F7FA] text-xs sm:text-sm text-[#172B45] placeholder:text-[#748399] focus:bg-white focus:outline-none focus:border-[#2878C8] transition-all"
+            className="w-full h-11 pr-10 pl-4 rounded-xl border border-slate-200 bg-[#F5F7FA] text-xs sm:text-sm text-[#172B45] placeholder:text-[#748399] focus:bg-white focus:outline-none focus:border-[#2878C8] transition-all"
+            style={{ minHeight: '44px' }}
           />
 
           {searchFocused && trimmed.length > 0 && (
@@ -298,78 +250,26 @@ export function Topbar({
             v1.0.1 · تحديث تلقائي
           </div>
 
-          {/* Notifications */}
+          {/* Notifications Bell */}
           <div ref={notifRef} className="relative">
             <button
               type="button"
               onClick={() => {
-                setNotifOpen((v) => !v);
+                setNotifCenterOpen((v) => !v);
                 setUserMenuOpen(false);
-                setSeenNotifKeys(rawNotifications.map((n) => n.id));
               }}
-              className="relative w-10 h-10 rounded-xl border border-slate-200/80 bg-white hover:bg-[#F5F7FA] flex items-center justify-center text-[#172B45] transition-colors cursor-pointer"
+              className="relative w-11 h-11 rounded-xl border border-slate-200/80 bg-white hover:bg-[#F5F7FA] flex items-center justify-center text-[#172B45] transition-colors cursor-pointer"
               aria-label="الإشعارات"
-              aria-expanded={notifOpen}
+              aria-expanded={notifCenterOpen}
+              style={{ minHeight: '44px', minWidth: '44px' }}
             >
-              <Bell className="w-[18px] h-[18px]" />
+              <Bell className="w-5 h-5" />
               {unreadCount > 0 && (
-                <span className="absolute -top-1 -left-1 w-4 h-4 rounded-full bg-[#DC5555] text-white text-[10px] font-bold flex items-center justify-center tabular-nums">
-                  {unreadCount}
+                <span className="absolute -top-1 -left-1 w-5 h-5 rounded-full bg-[#DC5555] text-white text-[10px] font-bold flex items-center justify-center tabular-nums">
+                  {unreadCount > 9 ? '9+' : unreadCount}
                 </span>
               )}
             </button>
-
-            {notifOpen && (
-              <div className="fixed left-3 right-3 top-[62px] sm:absolute sm:left-0 sm:right-auto sm:top-12 sm:w-80 bg-white rounded-xl border border-slate-200 shadow-xl z-40 overflow-hidden max-h-[calc(100vh-6rem)] overflow-y-auto">
-                <div className="px-4 py-3 border-b border-slate-100 flex items-center justify-between gap-2 sticky top-0 bg-white">
-                  <span className="text-sm font-bold text-[#172B45]">الإشعارات والتنبيهات</span>
-                  <div className="flex items-center gap-2">
-                    <span className="text-[11px] text-[#2878C8] font-semibold">تحديثات الصندوق</span>
-                    <button
-                      type="button"
-                      onClick={() => setNotifOpen(false)}
-                      className="sm:hidden p-1 rounded-lg text-[#748399] hover:text-[#172B45] hover:bg-slate-100"
-                      aria-label="إغلاق الإشعارات"
-                    >
-                      <X className="w-4 h-4" />
-                    </button>
-                  </div>
-                </div>
-                {rawNotifications.length === 0 ? (
-                  <div className="p-4 text-center text-xs text-[#748399]">
-                    لا توجد تنبيهات ضمن نطاق صلاحياتك الحالية.
-                  </div>
-                ) : (
-                  <div className="divide-y divide-slate-100">
-                    {rawNotifications.map((n) => {
-                      const Icon = n.icon;
-                      return (
-                        <button
-                          key={n.id}
-                          type="button"
-                          onClick={() => {
-                            onNavigate(n.target);
-                            setNotifOpen(false);
-                          }}
-                          className="w-full p-3.5 flex items-start gap-3 text-right hover:bg-[#F8FAFC] transition-colors cursor-pointer"
-                        >
-                          <div className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 ${n.tone}`}>
-                            <Icon className="w-4 h-4" />
-                          </div>
-                          <div className="min-w-0 flex-1">
-                            <div className="text-xs font-bold text-[#172B45]">{n.title}</div>
-                            <div className="text-[11px] text-[#748399] mt-0.5 leading-relaxed">
-                              {n.desc}
-                            </div>
-                            <div className="text-[10px] text-[#748399] mt-1 tabular-nums">{n.time}</div>
-                          </div>
-                        </button>
-                      );
-                    })}
-                  </div>
-                )}
-              </div>
-            )}
           </div>
 
           {/* User Menu */}
@@ -378,7 +278,7 @@ export function Topbar({
               type="button"
               onClick={() => {
                 setUserMenuOpen((v) => !v);
-                setNotifOpen(false);
+                setNotifCenterOpen(false);
               }}
               className="h-10 flex items-center gap-2 px-1.5 sm:pl-2.5 sm:pr-1.5 rounded-xl border border-slate-200/80 hover:bg-[#F5F7FA] transition-colors cursor-pointer"
               aria-label="حساب المستخدم"

@@ -1,0 +1,339 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ============================================================
+    // Helper Functions - Data-based approach (reading from system_users)
+    // ============================================================
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    // Helper to get user data from system_users collection
+    function getUserData(uid) {
+      return get(/databases/$(database)/documents/system_users/$(uid)).data;
+    }
+
+    function userRole(uid) {
+      return getUserData(uid).role;
+    }
+
+    function userStatus(uid) {
+      return getUserData(uid).status;
+    }
+
+    function userGroupId(uid) {
+      return getUserData(uid).group_id;
+    }
+
+    function userPermissions(uid) {
+      return getUserData(uid).permissions;
+    }
+
+    function isFundManagerByData(uid) {
+      return userRole(uid) == 'مدير الصندوق' && userStatus(uid) == 'نشط';
+    }
+
+    function isGroupLeaderByData(uid) {
+      return userRole(uid) == 'رئيس المجموعة' && userStatus(uid) == 'نشط';
+    }
+
+    function isQittaManagerByData(uid) {
+      return userRole(uid) == 'مسؤول القطات' && userStatus(uid) == 'نشط';
+    }
+
+    function isActiveUserByData(uid) {
+      return userStatus(uid) == 'نشط';
+    }
+
+    function isOwner(uid) {
+      return isSignedIn() && request.auth.uid == uid;
+    }
+
+    // ============================================================
+    // System Users
+    // ============================================================
+    match /system_users/{uid} {
+      // Allow login query (read by username) without authentication
+      allow get: if request.auth == null && resource.data.username != null;
+      
+      // Allow authenticated users to read any user (for session validation)
+      allow get: if isSignedIn();
+      
+      // Allow fund manager full access
+      allow read, write: if isFundManagerByData(request.auth.uid);
+      
+      // Allow fund manager to create users
+      allow create: if isFundManagerByData(request.auth.uid);
+      
+      // Allow users to update own non-sensitive fields
+      allow update: if isOwner(uid) && 
+        !('role' in request.resource.data.diff(resource.data).affectedKeys()) &&
+        !('group_id' in request.resource.data.diff(resource.data).affectedKeys()) &&
+        !('permissions' in request.resource.data.diff(resource.data).affectedKeys()) &&
+        !('status' in request.resource.data.diff(resource.data).affectedKeys());
+      
+      allow delete: if false;
+    }
+
+    // ============================================================
+    // Members - Role-based access
+    // ============================================================
+    match /members/{memberId} {
+      // Fund Manager: full access
+      allow get, list: if isFundManagerByData(request.auth.uid) ;
+      
+      // Group Leader: can read members of their group only
+      allow get, list: if (isGroupLeaderByData(request.auth.uid) && resource.data.group_id == userGroupId(request.auth.uid)) ;
+      
+      // Qitta Manager: no access to members
+      // allow get, list: if false;
+      
+      allow create, update: if isFundManagerByData(request.auth.uid) ;
+      allow delete: if false;
+    }
+
+    // ============================================================
+    // Member Directory
+    // ============================================================
+    match /member_directory/{memberId} {
+      // Fund Manager: full access
+      allow get, list: if isFundManagerByData(request.auth.uid) ;
+      
+      // Group Leader: can read members of their group only
+      allow get, list: if (isGroupLeaderByData(request.auth.uid) && resource.data.group_id == userGroupId(request.auth.uid)) ;
+      
+      allow write: if isFundManagerByData(request.auth.uid) ;
+    }
+
+    // ============================================================
+    // Groups - Role-based access
+    // ============================================================
+    match /groups/{groupId} {
+      // Fund Manager: full access
+      allow get, list: if isFundManagerByData(request.auth.uid) ;
+      
+      // Group Leader: can read their own group
+      allow get: if (isGroupLeaderByData(request.auth.uid) && groupId == userGroupId(request.auth.uid)) ;
+      
+      // Qitta Manager: no access
+      allow create, update, delete: if isFundManagerByData(request.auth.uid) ;
+    }
+
+    // ============================================================
+    // Year Configs
+    // ============================================================
+    match /year_configs/{yearId} {
+      // Fund Manager: full access
+      allow get, list: if isFundManagerByData(request.auth.uid) ;
+      
+      // Group Leader: can read
+      allow get, list: if isGroupLeaderByData(request.auth.uid) ;
+      
+      // Qitta Manager: can read
+      allow get, list: if isQittaManagerByData(request.auth.uid) ;
+      
+      allow write: if isFundManagerByData(request.auth.uid) ;
+    }
+
+    // ============================================================
+    // Subscriptions (member_year_subscriptions)
+    // ============================================================
+    match /member_year_subscriptions/{docId} {
+      // Fund Manager: full access
+      allow get, list: if isFundManagerByData(request.auth.uid) ;
+      
+      // Group Leader: can read their group's subscriptions
+      allow get, list: if (isGroupLeaderByData(request.auth.uid) && resource.data.group_id == userGroupId(request.auth.uid)) ;
+      
+      // Qitta Manager: no access
+      allow write: if isFundManagerByData(request.auth.uid) ;
+    }
+
+    // ============================================================
+    // Payments
+    // ============================================================
+    match /payments/{paymentId} {
+      // Fund Manager: full access
+      allow get, list: if isFundManagerByData(request.auth.uid) ;
+      
+      // Group Leader: can read their group's payments
+      allow get, list: if (isGroupLeaderByData(request.auth.uid) && resource.data.group_id == userGroupId(request.auth.uid)) ;
+      
+      // Qitta Manager: no access
+      allow create: if isFundManagerByData(request.auth.uid) ;
+      allow update, delete: if false;
+    }
+
+    // ============================================================
+    // Dues
+    // ============================================================
+    match /dues/{dueId} {
+      // Fund Manager: full access
+      allow get, list: if isFundManagerByData(request.auth.uid) ;
+      
+      // Group Leader: can read their group's dues
+      allow get, list: if (isGroupLeaderByData(request.auth.uid) && resource.data.group_id == userGroupId(request.auth.uid)) ;
+      
+      allow write: if isFundManagerByData(request.auth.uid) ;
+    }
+
+    // ============================================================
+    // Expenses
+    // ============================================================
+    match /expenses/{expenseId} {
+      // Fund Manager: full access
+      allow get, list: if isFundManagerByData(request.auth.uid) ;
+      
+      // Group Leader: no access
+      // Qitta Manager: no access
+      allow create, update, delete: if isFundManagerByData(request.auth.uid) ;
+    }
+
+    // ============================================================
+    // Cash Transactions
+    // ============================================================
+    match /cash_transactions/{txId} {
+      // Fund Manager: full access
+      allow get, list: if isFundManagerByData(request.auth.uid) ;
+      
+      // Group Leader: can read their group's transactions
+      allow get, list: if (isGroupLeaderByData(request.auth.uid) && resource.data.group_id == userGroupId(request.auth.uid)) ;
+      
+      // Qitta Manager: no access
+      allow write: if isFundManagerByData(request.auth.uid) ;
+    }
+
+    // ============================================================
+    // Qittat
+    // ============================================================
+    match /qittat/{qittaId} {
+      // Fund Manager: full access
+      allow get, list: if isFundManagerByData(request.auth.uid) ;
+      
+      // Qitta Manager: can read their qittat
+      allow get, list: if (isQittaManagerByData(request.auth.uid) && resource.data.manager_id == request.auth.uid) ;
+      
+      // Group Leader: no access
+      allow create, update: if (isFundManagerByData(request.auth.uid) || isQittaManagerByData(request.auth.uid) ) && isActiveUserByData(request.auth.uid);
+    }
+
+    // ============================================================
+    // Marriage Aid
+    // ============================================================
+    match /marriage_aids/{aidId} {
+      // Fund Manager: full access
+      allow get, list: if isFundManagerByData(request.auth.uid) ;
+      
+      // Group Leader: can read their group's marriage aids
+      allow get, list: if (isGroupLeaderByData(request.auth.uid) && resource.data.group_id == userGroupId(request.auth.uid)) ;
+      
+      // Qitta Manager: no access
+      allow create, update: if isFundManagerByData(request.auth.uid) ;
+    }
+
+    // ============================================================
+    // Audit Logs - Append-only, Fund Manager only
+    // ============================================================
+    match /audit_logs/{logId} {
+      // Fund Manager can read all audit logs
+      allow get, list: if isFundManagerByData(request.auth.uid) ;
+      
+      // System (Cloud Functions) can create audit logs
+      // Client cannot create directly - only via backend
+      allow create: if false;
+      
+      // Audit logs are immutable - no updates or deletes
+      allow update, delete: if false;
+    }
+
+    // ============================================================
+    // Sessions
+    // ============================================================
+    match /sessions/{sessionId} {
+      // Session creation during login
+      allow create: if request.auth == null && request.resource.data.keys().hasAll(['user_id', 'token_hash', 'expires_at', 'created_at', 'revoked_at']);
+      
+      // Users can read/update their own session
+      allow get: if isSignedIn() && resource.data.user_id == request.auth.uid;
+      allow update: if isSignedIn() && resource.data.user_id == request.auth.uid &&
+        'revoked_at' in request.resource.data.diff(resource.data).affectedKeys();
+      
+      allow delete: if false;
+    }
+
+    // ============================================================
+    // Fund Settings
+    // ============================================================
+    match /fund_settings/{docId} {
+      // Fund Manager: full access
+      allow get, list: if isFundManagerByData(request.auth.uid) ;
+      
+      // Others: read only
+      allow get, list: if isActiveUserByData(request.auth.uid) ;
+      
+      allow write: if isFundManagerByData(request.auth.uid) ;
+    }
+
+    // ============================================================
+    // Notifications
+    // ============================================================
+    match /notifications/{notificationId} {
+      // Users can read their own notifications
+      allow get, list: if isSignedIn() && resource.data.recipient_user_id == request.auth.uid;
+      
+      // Users can update their own notifications (mark as read)
+      allow update: if isSignedIn() && resource.data.recipient_user_id == request.auth.uid &&
+        ('read' in request.resource.data.diff(resource.data).affectedKeys() || 
+         'read_at' in request.resource.data.diff(resource.data).affectedKeys());
+      
+      // Fund Manager can create notifications for any user
+      allow create: if isFundManagerByData(request.auth.uid);
+      
+      // System (backend) can create notifications
+      allow create: if false; // Only via backend with proper auth
+      
+      allow delete: if false;
+    }
+
+    // ============================================================
+    // Notification Rate Limits
+    // ============================================================
+    match /notification_rate_limits/{rateLimitId} {
+      // Users can read their own rate limit counters
+      allow get: if isSignedIn() && rateLimitId.split('_')[0] == request.auth.uid;
+      
+      // System can create/update rate limit counters
+      allow create, update: if isSignedIn() && rateLimitId.split('_')[0] == request.auth.uid;
+      
+      allow list, delete: if false;
+    }
+
+    // ============================================================
+    // Counters
+    // ============================================================
+    match /counters/{counterId} {
+      // Fund Manager: full access
+      allow get, list: if isFundManagerByData(request.auth.uid) ;
+      
+      // Others: read only
+      allow get, list: if isActiveUserByData(request.auth.uid) ;
+      
+      allow write: if isFundManagerByData(request.auth.uid) ;
+    }
+
+    // ============================================================
+    // User Credentials - Never accessible from client
+    // ============================================================
+    match /user_credentials/{uid} {
+      allow read, write: if false;
+    }
+
+    // ============================================================
+    // Default deny
+    // ============================================================
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
