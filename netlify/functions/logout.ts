@@ -1,5 +1,12 @@
 import type { Config, Context } from '@netlify/functions';
-import { getAdminDb, corsHeaders, createErrorResponse, createSuccessResponse, handleOptions, verifyAuthToken } from './utils';
+import { 
+  getAdminDb, 
+  corsHeaders, 
+  createErrorResponse, 
+  createSuccessResponse, 
+  handleOptions, 
+  verifyAuthToken
+} from '../shared/index';
 
 export default async (request: Request, context: Context) => {
   if (request.method === 'OPTIONS') return handleOptions();

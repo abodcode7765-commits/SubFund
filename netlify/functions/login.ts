@@ -1,21 +1,17 @@
 import type { Config, Context } from '@netlify/functions';
-import { getAdminAuth, getAdminDb, corsHeaders, createErrorResponse, createSuccessResponse, handleOptions, verifyAuthToken, checkRateLimit } from './utils';
-
-const SESSION_EXPIRY_HOURS = 24;
-const crypto = require('crypto');
-
-function generateSessionToken(): string {
-  return crypto.randomBytes(32).toString('hex');
-}
-
-function hashSessionToken(token: string): string {
-  return crypto.createHash('sha256').update(token).digest('hex');
-}
-
-function verifyPassword(password: string, salt: string, hash: string): boolean {
-  const computedHash = crypto.pbkdf2Sync(password, salt, 100000, 32, 'sha256').toString('hex');
-  return computedHash === hash;
-}
+import { 
+  getAdminDb, 
+  getAdminAuth,
+  corsHeaders, 
+  createErrorResponse, 
+  createSuccessResponse, 
+  handleOptions, 
+  checkRateLimit,
+  generateSessionToken,
+  hashSessionToken,
+  verifyPassword,
+  SESSION_EXPIRY_HOURS
+} from '../shared/index';
 
 export default async (request: Request, context: Context) => {
   if (request.method === 'OPTIONS') return handleOptions();
