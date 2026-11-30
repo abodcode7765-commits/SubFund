@@ -18,7 +18,6 @@ import {
   getDoc, 
   Firestore 
 } from 'firebase/firestore';
-import { getFunctions, httpsCallable, Functions } from 'firebase/functions';
 import { firebaseConfig } from '../config/firebase';
 import { PageId } from '../types';
 
@@ -52,7 +51,6 @@ const SESSION_TOKEN_COOKIE = 'sf_session_token';
 let app: FirebaseApp;
 let auth: Auth;
 let db: Firestore;
-let functions: Functions;
 
 function initializeFirebase() {
   if (getApps().length === 0) {
@@ -62,7 +60,6 @@ function initializeFirebase() {
   }
   auth = getAuth(app);
   db = getFirestore(app);
-  functions = getFunctions(app, 'us-central1');
 }
 
 initializeFirebase();
@@ -145,36 +142,37 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     try {
       setLoading(true);
       
-      // Step 1: Call Cloud Functions login
-      const loginFn = httpsCallable(functions, 'login');
-      const loginResult = await loginFn({ username, password });
-      
-      const { sessionToken, user: userData, expiresAt } = loginResult.data as {
-        sessionToken: string;
-        user: {
-          uid: string;
-          name: string;
-          username: string;
-          role: string;
-          groupId: string | null;
-          groupName: string;
-          permissions: PageId[];
-          status: string;
-        };
-        expiresAt: number;
-      };
-      
-      if (!loginResult.data.success) {
-        return { ok: false, error: loginResult.data.error || 'فشل تسجيل الدخول' };
-      }
-
-      // Step 2: Create custom token using session token
-      const createCustomTokenFn = httpsCallable(functions, 'createCustomToken');
-      const customTokenResult = await createCustomTokenFn({}, {
-        headers: { Authorization: `Bearer ${sessionToken}` }
+      // Step 1: Call Netlify Function login
+      const loginResponse = await fetch('/.netlify/functions/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ username, password }),
       });
       
-      const { customToken } = customTokenResult.data as { customToken: string };
+      const loginResult = await loginResponse.json();
+      
+      if (!loginResult.success) {
+        return { ok: false, error: loginResult.error || 'فشل تسجيل الدخول' };
+      }
+
+      const { sessionToken, user: userData, expiresAt } = loginResult;
+
+      // Step 2: Create custom token using session token
+      const customTokenResponse = await fetch('/.netlify/functions/createCustomToken', {
+        method: 'POST',
+        headers: { 
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${sessionToken}`
+        },
+      });
+      
+      const customTokenResult = await customTokenResponse.json();
+      
+      if (!customTokenResult.success) {
+        return { ok: false, error: customTokenResult.error || 'فشل إنشاء الجلسة' };
+      }
+
+      const { customToken } = customTokenResult;
       
       // Step 3: Sign in with Firebase Auth using custom token
       const userCredential = await signInWithCustomToken(auth, customToken);
@@ -187,7 +185,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         return { ok: false, error: 'بيانات المستخدم غير موجودة أو الحساب معطل' };
       }
       
-      // Store session token for Cloud Functions calls
+      // Store session token for future API calls
       const sessionExpiryDays = Math.ceil((Date.now() - Date.now() + (expiresAt - Date.now())) / (1000 * 60 * 60 * 24));
       setCookie('sf_session_token', sessionToken, Math.max(1, sessionExpiryDays));
       
@@ -200,17 +198,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       setLoading(false);
       let errorMessage = 'حدث خطأ أثناء تسجيل الدخول';
       
-      if (error.code === 'functions/unauthenticated' || error.code === 'auth/invalid-custom-token') {
+      if (error.message?.includes('unauthenticated') || error.message?.includes('invalid-custom-token') || error.message?.includes('invalid-credential') || error.message?.includes('wrong-password')) {
         errorMessage = 'اسم المستخدم أو كلمة المرور غير صحيحة';
-      } else if (error.code === 'functions/permission-denied') {
+      } else if (error.message?.includes('permission-denied') || error.message?.includes('user-disabled')) {
         errorMessage = 'هذا الحساب معطل حالياً';
-      } else if (error.code === 'functions/resource-exhausted') {
-        errorMessage = 'محاولات كثيرة، يرجى المحاولة لاحقاً';
-      } else if (error.message?.includes('invalid-credential') || error.message?.includes('wrong-password')) {
-        errorMessage = 'اسم المستخدم أو كلمة المرور غير صحيحة';
-      } else if (error.message?.includes('user-disabled')) {
-        errorMessage = 'هذا الحساب معطل حالياً';
-      } else if (error.message?.includes('too-many-requests')) {
+      } else if (error.message?.includes('resource-exhausted') || error.message?.includes('too-many-requests')) {
         errorMessage = 'محاولات كثيرة، يرجى المحاولة لاحقاً';
       }
       
@@ -223,8 +215,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     const sessionToken = getCookie('sf_session_token');
     if (sessionToken) {
       try {
-        const logoutFn = httpsCallable(functions, 'logout');
-        await logoutFn({}, { headers: { Authorization: `Bearer ${sessionToken}` } });
+        await fetch('/.netlify/functions/logout', {
+          method: 'POST',
+          headers: { 
+            'Content-Type': 'application/json',
+            'Authorization': `Bearer ${sessionToken}`
+          },
+        });
       } catch (error) {
         console.warn('Failed to revoke session on server:', error);
       }
