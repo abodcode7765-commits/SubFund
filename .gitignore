@@ -12,3 +12,4 @@ serviceAccountKey.json
 *.pem
 android/app/google-services.json
 ios/App/App/GoogleService-Info.plist
+bun.lock

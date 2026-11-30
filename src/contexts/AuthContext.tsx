@@ -142,8 +142,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     try {
       setLoading(true);
       
-      // Step 1: Call Netlify Function login
-      const loginResponse = await fetch('/.netlify/functions/login', {
+      // Step 1: Call Cloudflare Pages Function login
+      const loginResponse = await fetch('/functions/login', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ username, password }),
@@ -158,7 +158,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       const { sessionToken, user: userData, expiresAt } = loginResult;
 
       // Step 2: Create custom token using session token
-      const customTokenResponse = await fetch('/.netlify/functions/createCustomToken', {
+      const customTokenResponse = await fetch('/functions/createCustomToken', {
         method: 'POST',
         headers: { 
           'Content-Type': 'application/json',
@@ -215,7 +215,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     const sessionToken = getCookie('sf_session_token');
     if (sessionToken) {
       try {
-        await fetch('/.netlify/functions/logout', {
+        await fetch('/functions/logout', {
           method: 'POST',
           headers: { 
             'Content-Type': 'application/json',
