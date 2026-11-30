@@ -17,8 +17,6 @@ import {
   deleteDoc,
 } from 'firebase/firestore';
 import { db } from '../config/firebase';
-import { functions } from '../config/firebase';
-import { httpsCallable } from 'firebase/functions';
 import {
   Member,
   Group,
@@ -1633,41 +1631,6 @@ async createUser(data: Omit<SystemUser, 'id' | 'createdAt'> & { password?: strin
   },
 
   // ==================== SESSION AUTH (Cookie-based) ====================
-
-  async login(username: string, password: string): Promise<{ ok: boolean; user?: SessionUser; sessionToken?: string; customToken?: string; error?: string }> {
-    try {
-      const loginFn = httpsCallable(functions, 'login');
-      const loginResult = await loginFn({ username, password });
-      
-      if (!loginResult.data?.success) {
-        return { ok: false, error: loginResult.data?.error || 'فشل تسجيل الدخول' };
-      }
-
-      const { sessionToken, user, expiresAt } = loginResult.data;
-
-      // Get Firebase Auth custom token for Firestore rules
-      let customToken: string | null = null;
-      try {
-        const createCustomTokenFn = httpsCallable(functions, 'createCustomToken');
-        const tokenResult = await createCustomTokenFn({}, {
-          headers: { Authorization: `Bearer ${sessionToken}` }
-        });
-        if (tokenResult.data?.success && tokenResult.data.customToken) {
-          customToken = tokenResult.data.customToken;
-        }
-      } catch (tokenError) {
-        console.warn('Failed to get custom token, Firestore rules may not work:', tokenError);
-      }
-
-      return { ok: true, user, sessionToken, customToken };
-    } catch (error: any) {
-      console.error('Login error:', error);
-      const errorMessage = error.message?.includes('unauthenticated') ? 'اسم المستخدم أو كلمة المرور غير صحيحة'
-        : error.message?.includes('permission-denied') ? 'هذا الحساب معطل حالياً'
-        : 'حدث خطأ أثناء تسجيل الدخول';
-      return { ok: false, error: errorMessage };
-    }
-  },
 
   async validateSession(sessionToken: string): Promise<SessionUser | null> {
     try {

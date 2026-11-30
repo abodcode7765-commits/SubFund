@@ -46,8 +46,8 @@ export function MobileBottomNav({
 }) {
   const items = ALL_NAV_ITEMS.filter((c) => allowedPages.includes(c.id));
 
-  // Always show nav for authenticated users - at minimum show dashboard + menu
-  const displayItems = items.length > 0 ? items : [{ id: 'dashboard', label: 'الرئيسية', icon: LayoutDashboard }];
+  // Show only first 4 items + menu button
+  const displayItems = items.length > 0 ? items.slice(0, 4) : [{ id: 'dashboard', label: 'الرئيسية', icon: LayoutDashboard }];
 
   return (
     <nav

@@ -38,6 +38,6 @@ export default async (request: Request, context: Context) => {
 };
 
 export const config: Config = {
-  path: '/api/logout',
+  path: '/logout',
   method: 'POST'
 };

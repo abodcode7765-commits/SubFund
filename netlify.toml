@@ -18,10 +18,20 @@
   [headers.values]
     Cache-Control = "public, max-age=31536000"
 
-# API routes
+# Netlify Functions routes
 [[redirects]]
-  from = "/api/*"
-  to = "/.netlify/functions/:splat"
+  from = "/login"
+  to = "/.netlify/functions/login"
+  status = 200
+
+[[redirects]]
+  from = "/createCustomToken"
+  to = "/.netlify/functions/createCustomToken"
+  status = 200
+
+[[redirects]]
+  from = "/logout"
+  to = "/.netlify/functions/logout"
   status = 200
 
 # SPA Fallback - must be last

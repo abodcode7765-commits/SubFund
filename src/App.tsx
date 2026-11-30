@@ -14,6 +14,7 @@ import { Sidebar } from './components/layout/Sidebar';
 import { Topbar } from './components/layout/Topbar';
 import { MobileBottomNav } from './components/layout/MobileBottomNav';
 import { ToastBanner } from './components/ui/SharedUI';
+import { OfflineBanner } from './components/ui/OfflineBanner';
 import { DashboardPage } from './pages/DashboardPage';
 import { MembersPage } from './pages/MembersPage';
 import { GroupsPage } from './pages/GroupsPage';
@@ -529,6 +530,7 @@ function AppContent() {
       />
 
       <ToastBanner toast={toast} onDismiss={() => setToast(null)} />
+      <OfflineBanner />
     </div>
   );
 }

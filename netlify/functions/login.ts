@@ -96,6 +96,6 @@ export default async (request: Request, context: Context) => {
 };
 
 export const config: Config = {
-  path: '/api/login',
+  path: '/login',
   method: 'POST'
 };

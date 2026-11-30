@@ -146,10 +146,6 @@ export function LoginPage() {
                   إدارة القطات ومعونة الزواج، وإصدار التقارير المالية الدقيقة.
                 </p>
               </div>
-
-              <footer className="border-t border-slate-200/80 bg-white/70 py-3.5 px-4 text-center text-xs text-[#748399]">
-                جميع الحقوق محفوظة لصندوق الإشراف – ذوي محسن © 2026
-              </footer>
             </div>
           </div>
         </div>
