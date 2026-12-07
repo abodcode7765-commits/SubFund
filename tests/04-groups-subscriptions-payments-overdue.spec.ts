@@ -2,15 +2,9 @@ import { test, expect } from '@playwright/test';
 
 test.describe('Groups Page', () => {
   test.beforeEach(async ({ page }) => {
-    await page.goto('/login');
-    await page.waitForLoadState('networkidle');
-    await page.locator('#login-username').fill('m.mohsen');
-    await page.locator('#login-password').fill('password123');
-    await page.locator('button[type="submit"]').click();
-    await page.waitForURL('**/dashboard', { timeout: 30000, waitUntil: 'commit' });
-    await page.waitForTimeout(3000);
     await page.goto('/groups');
-    await page.waitForTimeout(3000);
+    await page.waitForLoadState('domcontentloaded');
+    await page.waitForTimeout(2000);
   });
 
   test('should load groups page without errors', async ({ page }) => {
@@ -57,15 +51,9 @@ test.describe('Groups Page', () => {
 
 test.describe('Subscriptions Page', () => {
   test.beforeEach(async ({ page }) => {
-    await page.goto('/login');
-    await page.waitForLoadState('networkidle');
-    await page.locator('#login-username').fill('m.mohsen');
-    await page.locator('#login-password').fill('password123');
-    await page.locator('button[type="submit"]').click();
-    await page.waitForURL('**/dashboard', { timeout: 30000, waitUntil: 'commit' });
-    await page.waitForTimeout(3000);
     await page.goto('/subscriptions');
-    await page.waitForTimeout(3000);
+    await page.waitForLoadState('domcontentloaded');
+    await page.waitForTimeout(2000);
   });
 
   test('should load subscriptions page without errors', async ({ page }) => {
@@ -115,15 +103,9 @@ test.describe('Subscriptions Page', () => {
 
 test.describe('Payments Page', () => {
   test.beforeEach(async ({ page }) => {
-    await page.goto('/login');
-    await page.waitForLoadState('networkidle');
-    await page.locator('#login-username').fill('m.mohsen');
-    await page.locator('#login-password').fill('password123');
-    await page.locator('button[type="submit"]').click();
-    await page.waitForURL('**/dashboard', { timeout: 30000, waitUntil: 'commit' });
-    await page.waitForTimeout(3000);
     await page.goto('/payments');
-    await page.waitForTimeout(3000);
+    await page.waitForLoadState('domcontentloaded');
+    await page.waitForTimeout(2000);
   });
 
   test('should load payments page without errors', async ({ page }) => {
@@ -188,15 +170,9 @@ test.describe('Payments Page', () => {
 
 test.describe('Overdue Page', () => {
   test.beforeEach(async ({ page }) => {
-    await page.goto('/login');
-    await page.waitForLoadState('networkidle');
-    await page.locator('#login-username').fill('m.mohsen');
-    await page.locator('#login-password').fill('password123');
-    await page.locator('button[type="submit"]').click();
-    await page.waitForURL('**/dashboard', { timeout: 30000, waitUntil: 'commit' });
-    await page.waitForTimeout(3000);
     await page.goto('/overdue');
-    await page.waitForTimeout(3000);
+    await page.waitForLoadState('domcontentloaded');
+    await page.waitForTimeout(2000);
   });
 
   test('should load overdue page without errors', async ({ page }) => {

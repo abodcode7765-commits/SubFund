@@ -42,6 +42,11 @@ export function GroupsPage({
   onUpdateGroup,
   onChangeGroupLeader,
   onAssignMemberToGroup,
+  onRemoveMemberFromGroup,
+  onBatchMoveMembers,
+  onArchiveGroup,
+  onRestoreGroup,
+  onDeleteGroup,
   onSelectMember,
 }: {
   groups: Group[];
@@ -54,6 +59,11 @@ export function GroupsPage({
   onUpdateGroup: (group: Group) => void;
   onChangeGroupLeader: (groupId: string, newLeaderId: string, newLeaderUserId?: string) => void;
   onAssignMemberToGroup: (memberId: string, groupId: string) => void;
+  onRemoveMemberFromGroup: (memberId: string) => void;
+  onBatchMoveMembers: (memberIds: string[], groupId: string) => void;
+  onArchiveGroup: (groupId: string) => void;
+  onRestoreGroup: (groupId: string) => void;
+  onDeleteGroup: (groupId: string) => void;
   onSelectMember: (memberId: string) => void;
 }) {
   const isGroupLeader = currentUser.role === 'رئيس المجموعة';
@@ -554,11 +564,18 @@ export function GroupsPage({
                 onChange={(e) => setChosenLeaderId(e.target.value)}
                 className="w-full h-11 px-3.5 rounded-xl border border-slate-200 text-sm focus:outline-none focus:border-[#2878C8]"
               >
-                {members.map((m) => (
-                  <option key={m.id} value={m.id}>
-                    {m.name} ({m.groupName})
-                  </option>
-                ))}
+                {members.length === 0 ? (
+                  <option value="" disabled>لا يوجد أعضاء متاحين</option>
+                ) : (
+                  <>
+                    <option value="" disabled>اختر العضو...</option>
+                    {members.map((m) => (
+                      <option key={m.id} value={m.id}>
+                        {m.name} ({m.groupName})
+                      </option>
+                    ))}
+                  </>
+                )}
               </select>
             </div>
             <div>
@@ -628,11 +645,18 @@ export function GroupsPage({
                   onChange={(e) => setChosenMemberId(e.target.value)}
                   className="w-full h-11 px-3.5 rounded-xl border border-slate-200 text-sm focus:outline-none focus:border-[#2878C8]"
                 >
-                  {otherMembers.map((m) => (
-                    <option key={m.id} value={m.id}>
-                      {m.name} — حالياً: {m.groupName}
-                    </option>
-                  ))}
+                  {otherMembers.length === 0 ? (
+                    <option value="" disabled>لا يوجد أعضاء متاحين للنقل</option>
+                  ) : (
+                    <>
+                      <option value="" disabled>اختر العضو...</option>
+                      {otherMembers.map((m) => (
+                        <option key={m.id} value={m.id}>
+                          {m.name} — حالياً: {m.groupName}
+                        </option>
+                      ))}
+                    </>
+                  )}
                 </select>
               </div>
               <div className="flex justify-end gap-2.5 pt-2">
@@ -681,11 +705,18 @@ export function GroupsPage({
                 onChange={(e) => setMoveDestinationGroupId(e.target.value)}
                 className="w-full h-11 px-3.5 rounded-xl border border-slate-200 text-sm focus:outline-none focus:border-[#2878C8]"
               >
-                {otherGroups.map((g) => (
-                  <option key={g.id} value={g.id}>
-                    {g.name}
-                  </option>
-                ))}
+                {otherGroups.length === 0 ? (
+                  <option value="" disabled>لا يوجد مجموعات أخرى متاحة</option>
+                ) : (
+                  <>
+                    <option value="" disabled>اختر المجموعة...</option>
+                    {otherGroups.map((g) => (
+                      <option key={g.id} value={g.id}>
+                        {g.name}
+                      </option>
+                    ))}
+                  </>
+                )}
               </select>
             </div>
             <div className="flex justify-end gap-2.5 pt-2">
@@ -861,11 +892,18 @@ export function GroupsPage({
               onChange={(e) => setNewGroupLeaderId(e.target.value)}
               className="w-full h-11 px-3.5 rounded-xl border border-slate-200 text-sm focus:outline-none focus:border-[#2878C8]"
             >
-              {members.map((m) => (
-                <option key={m.id} value={m.id}>
-                  {m.name}
-                </option>
-              ))}
+              {members.length === 0 ? (
+                <option value="" disabled>لا يوجد أعضاء متاحين</option>
+              ) : (
+                <>
+                  <option value="" disabled>اختر رئيس المجموعة...</option>
+                  {members.map((m) => (
+                    <option key={m.id} value={m.id}>
+                      {m.name}
+                    </option>
+                  ))}
+                </>
+              )}
             </select>
           </div>
           <div>

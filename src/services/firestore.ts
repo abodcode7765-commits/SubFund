@@ -15,7 +15,9 @@ import {
   runTransaction,
   DocumentSnapshot,
   deleteDoc,
+  startAfter,
 } from 'firebase/firestore';
+import { getAuth, createUserWithEmailAndPassword } from 'firebase/auth';
 import { db } from '../config/firebase';
 import {
   Member,
@@ -29,6 +31,7 @@ import {
   ExpenseCategory,
   FundSettings,
   SystemUser,
+  SessionUser,
   PageId,
   CashTransaction,
   CashTransactionCategory,
@@ -39,7 +42,7 @@ import {
   Notification,
   NotificationType,
 } from '../types';
-import { toHalalas, fromHalalas } from '../utils/formatters';
+import { toHalalas, fromHalalas, isFutureScheduledYear } from '../utils/formatters';
 
 export interface MemberDirectoryEntry {
   id: string;
@@ -63,7 +66,7 @@ function toMember(docSnap: any): Member {
     serial: data.serial,
     name: data.name,
     nationalId: data.national_id,
-    birthDate: data.birth_date?.toDate?.()?.toISOString().split('T')[0] ?? '',
+    birthDate: typeof data.birth_date === 'string' ? data.birth_date : data.birth_date?.toDate?.()?.toISOString().split('T')[0] ?? '',
     groupId: data.group_id,
     groupName: data.group_name,
     joinDate: data.join_date?.toDate?.()?.toISOString().split('T')[0] ?? '',
@@ -323,23 +326,29 @@ export const firestoreService = {
     return snap.docs.map(toYearConfig);
   },
 
-  async listSubscriptions(): Promise<MemberYearSubscription[]> {
+  async listSubscriptions(params?: { groupId?: string }): Promise<MemberYearSubscription[]> {
     const subsRef = collection(db, 'member_subscriptions');
-    const q = query(subsRef, orderBy('year', 'desc'));
+    let q = query(subsRef, orderBy('year', 'desc'));
+    if (params?.groupId) {
+      q = query(subsRef, where('group_id', '==', params.groupId), orderBy('year', 'desc'));
+    }
     const snap = await getDocs(q);
     return snap.docs.map(toSubscription);
   },
 
-  async listPayments(): Promise<PaymentRecord[]> {
+  async listPayments(params?: { groupId?: string }): Promise<PaymentRecord[]> {
     const paymentsRef = collection(db, 'payments');
-    const q = query(paymentsRef, orderBy('date', 'desc'));
+    let q = query(paymentsRef, orderBy('date', 'desc'));
+    if (params?.groupId) {
+      q = query(paymentsRef, where('group_id', '==', params.groupId), orderBy('date', 'desc'));
+    }
     const snap = await getDocs(q);
     return snap.docs.map(toPayment);
   },
 
   async listPaymentsPaginated(options: {
     pageSize?: number;
-    startAfter?: DocumentSnapshot;
+    startAfterDoc?: DocumentSnapshot;
     filters?: {
       search?: string;
       yearFilter?: string;
@@ -347,7 +356,7 @@ export const firestoreService = {
       statusFilter?: string;
     };
   } = {}): Promise<{ payments: PaymentRecord[]; lastDoc: DocumentSnapshot | null; hasMore: boolean }> {
-    const { pageSize = 25, startAfter, filters } = options;
+    const { pageSize = 25, startAfterDoc, filters } = options;
     const paymentsRef = collection(db, 'payments');
     
     // Build base query
@@ -357,8 +366,8 @@ export const firestoreService = {
     // For now, we'll do basic ordering and let client-side filtering handle the rest
     // In production, you'd need composite indexes for complex queries
     
-    if (startAfter) {
-      constraints.push(startAfter(startAfter));
+    if (startAfterDoc) {
+      constraints.push(startAfter(startAfterDoc));
     }
     constraints.push(limit(pageSize + 1)); // Fetch one extra to check if there's more
     
@@ -373,23 +382,34 @@ export const firestoreService = {
     return { payments, lastDoc, hasMore };
   },
 
-  async listQittat(): Promise<Qitta[]> {
+  async listQittat(params?: { groupId?: string }): Promise<Qitta[]> {
     const qittatRef = collection(db, 'qittat');
-    const q = query(qittatRef, orderBy('created_at', 'desc'));
+    let q = query(qittatRef, orderBy('created_at', 'desc'));
+    if (params?.groupId) {
+      // Qittat don't have direct group_id, but participants have memberId which can be used
+      // For now, return all and filter client-side for group leaders
+      // In production, you'd denormalize group_id on qittat creation
+    }
     const snap = await getDocs(q);
     return snap.docs.map(toQitta);
   },
 
-  async listMarriageAids(): Promise<MarriageAid[]> {
+  async listMarriageAids(params?: { groupId?: string }): Promise<MarriageAid[]> {
     const aidsRef = collection(db, 'marriage_aids');
-    const q = query(aidsRef, orderBy('due_date', 'desc'));
+    let q = query(aidsRef, orderBy('due_date', 'desc'));
+    if (params?.groupId) {
+      q = query(aidsRef, where('group_id', '==', params.groupId), orderBy('due_date', 'desc'));
+    }
     const snap = await getDocs(q);
     return snap.docs.map(toMarriageAid);
   },
 
-  async listExpenses(): Promise<Expense[]> {
+  async listExpenses(params?: { groupId?: string }): Promise<Expense[]> {
     const expensesRef = collection(db, 'expenses');
-    const q = query(expensesRef, orderBy('date', 'desc'));
+    let q = query(expensesRef, orderBy('date', 'desc'));
+    if (params?.groupId) {
+      // Expenses don't have direct group_id
+    }
     const snap = await getDocs(q);
     return snap.docs.map(toExpense);
   },
@@ -411,6 +431,22 @@ export const firestoreService = {
     };
   },
 
+  async updateFundSettings(settings: FundSettings): Promise<void> {
+    const settingsRef = doc(db, 'fund_settings', 'default');
+    await setDoc(settingsRef, {
+      fund_name: settings.fundName,
+      sub_name: settings.subName,
+      currency: settings.currency,
+      city: settings.city,
+      notify_on_payment: settings.notifyOnPayment,
+      notify_on_overdue: settings.notifyOnOverdue,
+      notify_on_marriage_aid: settings.notifyOnMarriageAid,
+      monthly_reminder_day: settings.monthlyReminderDay,
+      compact_tables: settings.compactTables,
+      updated_at: serverTimestamp(),
+    }, { merge: true });
+  },
+
   async listUsers(): Promise<SystemUser[]> {
     const usersRef = collection(db, 'system_users');
     const q = query(usersRef, orderBy('created_at', 'desc'));
@@ -418,13 +454,19 @@ export const firestoreService = {
     return snap.docs.map(toSystemUser);
   },
 
+  async listSystemUsers(): Promise<SystemUser[]> {
+    return this.listUsers();
+  },
+
   async getUserByUsername(username: string): Promise<SystemUser | null> {
-    const users = await this.listUsers();
-    return users.find(u => u.username.toLowerCase() === username.toLowerCase()) ?? null;
+    const usersRef = collection(db, 'system_users');
+    const q = query(usersRef, where('username', '==', username.toLowerCase()), orderBy('created_at', 'desc'), limit(1));
+    const snap = await getDocs(q);
+    if (snap.empty) return null;
+    return toSystemUser(snap.docs[0]);
   },
 
 async createUser(data: Omit<SystemUser, 'id' | 'createdAt'> & { password?: string }): Promise<SystemUser> {
-    const id = crypto.randomUUID();
     const now = new Date().toISOString().split('T')[0];
 
     const userData: any = {
@@ -438,12 +480,69 @@ async createUser(data: Omit<SystemUser, 'id' | 'createdAt'> & { password?: strin
       created_at: serverTimestamp(),
     };
 
-    const user: SystemUser = { ...data, username: data.username.trim().toLowerCase(), id, createdAt: now };
-    await setDoc(doc(db, 'system_users', id), userData);
+    // Hash and store password if provided
+    if (data.password) {
+      const { hashPassword } = await import('./firestore');
+      userData.password_hash = await hashPassword(data.password);
+    }
+
+    // Create Firebase Auth user first to get the UID
+    const auth = getAuth();
+    const email = `${data.username.trim().toLowerCase()}@supervision-fund.local`;
+    const password = data.password || crypto.randomUUID(); // fallback password
+    
+    let firebaseUid: string;
+    try {
+      const userCredential = await createUserWithEmailAndPassword(auth, email, password);
+      firebaseUid = userCredential.user.uid;
+    } catch (authError: any) {
+      // If user already exists in Auth, try to get existing UID
+      if (authError.code === 'auth/email-already-in-use') {
+        // Sign in to get the UID
+        try {
+          const { signInWithEmailAndPassword } = await import('firebase/auth');
+          const cred = await signInWithEmailAndPassword(auth, email, password);
+          firebaseUid = cred.user.uid;
+        } catch {
+          throw new Error('فشل إنشاء المستخدم: البريد الإلكتروني مستخدم بالفعل');
+        }
+      } else {
+        throw authError;
+      }
+    }
+
+    // Use Firebase Auth UID as Firestore document ID
+    const user: SystemUser = { ...data, username: data.username.trim().toLowerCase(), id: firebaseUid, createdAt: now };
+    await setDoc(doc(db, 'system_users', firebaseUid), userData);
     return user;
   },
 
   async updateUser(id: string, data: Partial<SystemUser> & { password?: string }): Promise<void> {
+    // First check if this is the Fund Manager
+    const userRef = doc(db, 'system_users', id);
+    const userSnap = await getDoc(userRef);
+    if (userSnap.exists()) {
+      const userData = userSnap.data() as SystemUser;
+      
+      // Protect Fund Manager from role change, status change (disable), or permission removal
+      if (userData.role === 'مدير الصندوق') {
+        if (data.role !== undefined && data.role !== 'مدير الصندوق') {
+          throw new Error('FUND_MANAGER_ROLE_IMMUTABLE');
+        }
+        if (data.status !== undefined && data.status !== 'نشط') {
+          throw new Error('FUND_MANAGER_CANNOT_DISABLE');
+        }
+        // Prevent removing critical permissions
+        if (data.permissions !== undefined) {
+          const criticalPerms: PageId[] = ['dashboard', 'members', 'groups', 'subscriptions', 'payments', 'overdue', 'qittat', 'marriage-aid', 'expenses', 'reports', 'users', 'settings'];
+          const missingCritical = criticalPerms.filter(p => !data.permissions!.includes(p));
+          if (missingCritical.length > 0) {
+            throw new Error('FUND_MANAGER_CRITICAL_PERMISSIONS_REQUIRED');
+          }
+        }
+      }
+    }
+
     const updateData: any = { updated_at: serverTimestamp() };
     if (data.name !== undefined) updateData.name = data.name.trim();
     if (data.username !== undefined) updateData.username = data.username.trim().toLowerCase();
@@ -456,7 +555,7 @@ async createUser(data: Omit<SystemUser, 'id' | 'createdAt'> & { password?: strin
     await updateDoc(doc(db, 'system_users', id), updateData);
   },
 
-  async createMember(data: Omit<Member, 'id'>): Promise<Member> {
+  async createMember(data: Omit<Member, 'id' | 'serial'>): Promise<Member> {
     return await runTransaction(db, async (transaction) => {
       // Get or create counter document for serial numbers
       const counterRef = doc(db, 'counters', 'members_serial');
@@ -1088,7 +1187,8 @@ async createUser(data: Omit<SystemUser, 'id' | 'createdAt'> & { password?: strin
     // Check existing dues for this year
     const existingDuesQuery = query(duesRef, where('year', '==', year));
     const existingSnap = await getDocs(existingDuesQuery);
-    const existingKeys = new Set(existingSnap.docs.map(d => `${d.data().member_id}_${d.data().type}_${d.data().month_key ?? 'founding'}`));
+    // Include year in key for explicit uniqueness (defensive: query already filters by year)
+    const existingKeys = new Set(existingSnap.docs.map(d => `${d.data().year}_${d.data().member_id}_${d.data().type}_${d.data().month_key ?? 'founding'}`));
 
     for (const member of members) {
       if (member.memberStatus !== 'نشط') {
@@ -1097,7 +1197,7 @@ async createUser(data: Omit<SystemUser, 'id' | 'createdAt'> & { password?: strin
       }
 
       // Founding fee due (one per member per year)
-      const foundingKey = `${member.id}_founding_founding`;
+      const foundingKey = `${year}_${member.id}_founding_founding`;
       if (!existingKeys.has(foundingKey) && yearConfig.foundingFee > 0) {
         const dueId = crypto.randomUUID();
         const due: Due = {
@@ -1140,7 +1240,7 @@ async createUser(data: Omit<SystemUser, 'id' | 'createdAt'> & { password?: strin
 
       // Monthly dues for each month in the period
       for (let monthIdx = 0; monthIdx < yearConfig.monthsCount; monthIdx++) {
-        const monthlyKey = `${member.id}_monthly_${monthIdx}`;
+        const monthlyKey = `${year}_${member.id}_monthly_${monthIdx}`;
         if (!existingKeys.has(monthlyKey) && yearConfig.monthlyFee > 0) {
           const dueId = crypto.randomUUID();
           const due: Due = {
@@ -1188,6 +1288,56 @@ async createUser(data: Omit<SystemUser, 'id' | 'createdAt'> & { password?: strin
       await batch.commit();
     }
     return { created, skipped };
+  },
+
+  async updateDuesForYearConfig(year: number, yearConfig: YearConfig): Promise<{ updated: number }> {
+    const duesRef = collection(db, 'dues');
+    const q = query(duesRef, where('year', '==', year));
+    const snap = await getDocs(q);
+    
+    if (snap.empty) return { updated: 0 };
+    
+    const batch = writeBatch(db);
+    const now = new Date().toISOString();
+    let updated = 0;
+    
+    for (const docSnap of snap.docs) {
+      const dueData = docSnap.data();
+      const dueId = docSnap.id;
+      
+      let newAmountDue = 0;
+      if (dueData.type === 'founding') {
+        newAmountDue = yearConfig.foundingFee;
+      } else if (dueData.type === 'monthly') {
+        newAmountDue = yearConfig.monthlyFee;
+      }
+      
+      const newAmountDueHalalas = toHalalas(newAmountDue);
+      const amountPaidHalalas = dueData.amount_paid_halalas ?? 0;
+      const newAmountRemainingHalalas = Math.max(0, newAmountDueHalalas - amountPaidHalalas);
+      
+      let newStatus: Due['status'] = 'upcoming';
+      if (newAmountRemainingHalalas <= 0) {
+        newStatus = 'paid';
+      } else if (amountPaidHalalas > 0) {
+        newStatus = 'partial';
+      } else if (!isFutureScheduledYear(year)) {
+        newStatus = 'overdue';
+      }
+      
+      batch.update(docSnap.ref, {
+        amount_due_halalas: newAmountDueHalalas,
+        amount_remaining_halalas: newAmountRemainingHalalas,
+        status: newStatus,
+        updated_at: serverTimestamp(),
+      });
+      updated++;
+    }
+    
+    if (updated > 0) {
+      await batch.commit();
+    }
+    return { updated };
   },
 
   async listDues(params?: { year?: number; memberId?: string; groupId?: string; type?: DueType; status?: string }): Promise<Due[]> {
@@ -1546,7 +1696,7 @@ async createUser(data: Omit<SystemUser, 'id' | 'createdAt'> & { password?: strin
    * Imports the 20 official members to Firestore.
    * Idempotent - prevents duplicates by checking nationalId or name+group.
    */
-  async importOfficialMembers(membersData: Omit<Member, 'id'>[]): Promise<ImportResult> {
+  async importOfficialMembers(membersData: Omit<Member, 'id' | 'serial'>[]): Promise<ImportResult> {
     const result: ImportResult = { imported: 0, skipped: 0, errors: [], details: [] };
     const membersRef = collection(db, 'members');
     
@@ -1655,6 +1805,7 @@ async createUser(data: Omit<SystemUser, 'id' | 'createdAt'> & { password?: strin
       if (userData.status === 'معطل') return null;
 
       return {
+        id: userSnap.id,
         uid: userSnap.id,
         name: userData.name,
         username: userData.username,
@@ -1663,6 +1814,7 @@ async createUser(data: Omit<SystemUser, 'id' | 'createdAt'> & { password?: strin
         groupName: userData.group_name || '',
         permissions: (userData.permissions ?? []) as PageId[],
         status: userData.status,
+        createdAt: userData.created_at?.toDate?.() ?? new Date(),
       };
     } catch (error) {
       console.error('Validate session error:', error);
@@ -1739,11 +1891,21 @@ async createUser(data: Omit<SystemUser, 'id' | 'createdAt'> & { password?: strin
         limit(filters?.limit ?? 1000)
       );
       const snap = await getDocs(q);
-      return snap.docs.map((docSnap) => ({
-        id: docSnap.id,
-        ...docSnap.data(),
-        timestamp: docSnap.data().timestamp?.toDate?.() ?? new Date(docSnap.data().timestamp),
-      })) as AuditLog[];
+      return snap.docs.map((docSnap) => {
+        const data = docSnap.data();
+        return {
+          id: docSnap.id,
+          action: data.action,
+          performedByUid: data.performedByUid,
+          performedByName: data.performedByName,
+          performedByRole: data.performedByRole,
+          targetUserId: data.targetUserId,
+          targetEntityType: data.targetEntityType,
+          targetEntityId: data.targetEntityId,
+          details: data.details ?? {},
+          timestamp: data.timestamp?.toDate?.() ?? new Date(data.timestamp),
+        } as AuditLog;
+      });
     } catch (error) {
       console.error('Error listing audit logs:', error);
       return [];
@@ -1760,25 +1922,28 @@ async createUser(data: Omit<SystemUser, 'id' | 'createdAt'> & { password?: strin
   }): Promise<Notification[]> {
     try {
       const notificationsRef = collection(db, 'notifications');
+      // Query by recipient_user_id + created_at only (avoids composite index for unreadOnly)
+      // If unreadOnly is true, we'll filter client-side after fetching
       let q = query(
         notificationsRef, 
         where('recipient_user_id', '==', params?.recipientUserId),
         orderBy('created_at', 'desc'),
-        limit(params?.limit ?? 50)
+        limit(params?.limit ?? 100) // fetch more if filtering client-side
       );
       
-      if (params?.unreadOnly) {
-        q = query(
-          notificationsRef,
-          where('recipient_user_id', '==', params?.recipientUserId),
-          where('read', '==', false),
-          orderBy('created_at', 'desc'),
-          limit(params?.limit ?? 50)
-        );
-      }
-
       const snap = await getDocs(q);
-      return snap.docs.map(toNotification);
+      let notifications = snap.docs.map(toNotification);
+      
+      // Client-side filter for unreadOnly to avoid composite index requirement
+      if (params?.unreadOnly) {
+        notifications = notifications.filter(n => !n.read);
+        // Re-apply limit after filtering
+        if (params?.limit) {
+          notifications = notifications.slice(0, params.limit);
+        }
+      }
+      
+      return notifications;
     } catch (error) {
       console.error('Error listing notifications:', error);
       return [];
@@ -2027,118 +2192,6 @@ async createUser(data: Omit<SystemUser, 'id' | 'createdAt'> & { password?: strin
     }
   },
 
-  async listMemberDirectory(): Promise<MemberDirectoryEntry[]> {
-    const dirRef = collection(db, 'member_directory');
-    const q = query(dirRef, orderBy('name'));
-    const snap = await getDocs(q);
-    return snap.docs.map(docSnap => {
-      const data = docSnap.data();
-      return {
-        id: docSnap.id,
-        name: data.name,
-        groupId: data.group_id,
-        groupName: data.group_name,
-        memberStatus: data.member_status,
-      };
-    });
-  },
-
-  async listFinancialTransactions(): Promise<any[]> {
-    const txRef = collection(db, 'financial_transactions');
-    const q = query(txRef, orderBy('created_at', 'desc'));
-    const snap = await getDocs(q);
-    return snap.docs.map(docSnap => ({ id: docSnap.id, ...docSnap.data() }));
-  },
-
-  async listAuditLogs(params?: { limit?: number }): Promise<AuditLog[]> {
-    const logsRef = collection(db, 'audit_logs');
-    const q = query(logsRef, orderBy('timestamp', 'desc'), limit(params?.limit ?? 1000));
-    const snap = await getDocs(q);
-    return snap.docs.map(docSnap => {
-      const data = docSnap.data();
-      return {
-        id: docSnap.id,
-        action: data.action,
-        performedByUid: data.performedByUid,
-        targetUserId: data.targetUserId,
-        timestamp: data.timestamp?.toDate?.()?.toISOString() ?? '',
-        details: data.details ?? {},
-      };
-    });
-  },
-
-  async listDues(params?: { year?: number; memberId?: string; groupId?: string; type?: DueType; status?: string }): Promise<Due[]> {
-    const duesRef = collection(db, 'dues');
-    let q = query(duesRef, orderBy('year', 'desc'));
-    const snap = await getDocs(q);
-    let dues = snap.docs.map(docSnap => {
-      const data = docSnap.data();
-      return {
-        id: docSnap.id,
-        memberId: data.member_id,
-        memberName: data.member_name,
-        nationalId: data.national_id,
-        groupId: data.group_id,
-        groupName: data.group_name,
-        year: data.year,
-        type: data.type,
-        monthKey: data.month_key,
-        amountDue: fromHalalas(data.amount_due_halalas ?? 0),
-        amountPaid: fromHalalas(data.amount_paid_halalas ?? 0),
-        amountRemaining: fromHalalas(data.amount_remaining_halalas ?? 0),
-        amountDueHalalas: data.amount_due_halalas ?? 0,
-        amountPaidHalalas: data.amount_paid_halalas ?? 0,
-        amountRemainingHalalas: data.amount_remaining_halalas ?? 0,
-        status: data.status,
-        createdAt: data.created_at?.toDate?.()?.toISOString().split('T')[0] ?? '',
-        updatedAt: data.updated_at?.toDate?.()?.toISOString().split('T')[0] ?? '',
-      };
-    });
-    if (params?.year) dues = dues.filter(d => d.year === params.year);
-    if (params?.memberId) dues = dues.filter(d => d.memberId === params.memberId);
-    if (params?.groupId) dues = dues.filter(d => d.groupId === params.groupId);
-    if (params?.type) dues = dues.filter(d => d.type === params.type);
-    if (params?.status) dues = dues.filter(d => d.status === params.status);
-    return dues;
-  },
-
-  async listCashTransactions(params?: { year?: number; memberId?: string; groupId?: string; category?: CashTransactionCategory; direction?: CashTransactionDirection; dateFrom?: string; dateTo?: string; limit?: number }): Promise<CashTransaction[]> {
-    const txRef = collection(db, 'cash_transactions');
-    let q = query(txRef, orderBy('date', 'desc'));
-    const snap = await getDocs(q);
-    let txs = snap.docs.map(docSnap => {
-      const data = docSnap.data();
-      return {
-        id: docSnap.id,
-        direction: data.direction,
-        category: data.category,
-        amount: fromHalalas(data.amount_halalas ?? 0),
-        date: data.date,
-        year: data.year,
-        memberId: data.member_id,
-        memberName: data.member_name,
-        groupId: data.group_id,
-        groupName: data.group_name,
-        sourceType: data.source_type,
-        sourceId: data.source_id,
-        description: data.description,
-        notes: data.notes,
-        runningBalanceHalalas: data.running_balance_halalas ?? 0,
-        idempotencyKey: data.idempotency_key,
-        recordedBy: data.recorded_by,
-      };
-    });
-    if (params?.year) txs = txs.filter(t => t.year === params.year);
-    if (params?.memberId) txs = txs.filter(t => t.memberId === params.memberId);
-    if (params?.groupId) txs = txs.filter(t => t.groupId === params.groupId);
-    if (params?.category) txs = txs.filter(t => t.category === params.category);
-    if (params?.direction) txs = txs.filter(t => t.direction === params.direction);
-    if (params?.dateFrom) txs = txs.filter(t => t.date >= params.dateFrom!);
-    if (params?.dateTo) txs = txs.filter(t => t.date <= params.dateTo!);
-    if (params?.limit) txs = txs.slice(0, params.limit);
-    return txs;
-  },
-
   async getFundBalance(): Promise<{ current_balance: number; total_income: number; total_expense: number; net: number }> {
     const txRef = collection(db, 'cash_transactions');
     const q = query(txRef);
@@ -2166,6 +2219,107 @@ async createUser(data: Omit<SystemUser, 'id' | 'createdAt'> & { password?: strin
       total_expense: fromHalalas(totalExpense),
       net: fromHalalas(totalIncome - totalExpense),
     };
+  },
+
+  // Seed admin user (محسن - مدير الصندوق) if not exists
+  async seedAdminIfNeeded(adminUsername: string, adminPassword: string, adminName: string = 'محسن'): Promise<{ ok: boolean; created?: boolean; error?: string }> {
+    try {
+      const existingAdmin = await this.getUserByUsername(adminUsername);
+      if (existingAdmin) {
+        return { ok: true, created: false };
+      }
+
+      await this.createUser({
+        name: adminName,
+        username: adminUsername,
+        role: 'مدير الصندوق',
+        groupId: null,
+        groupName: '',
+        permissions: [
+          'dashboard', 'members', 'groups', 'subscriptions', 'payments', 'overdue',
+          'qittat', 'marriage-aid', 'expenses', 'reports', 'users', 'settings',
+          'audit-logs', 'cash-transactions'
+        ],
+        status: 'نشط',
+        password: adminPassword,
+      });
+
+      return { ok: true, created: true };
+    } catch (error: any) {
+      console.error('Error seeding admin:', error);
+      return { ok: false, error: error.message || 'فشل إنشاء مدير الصندوق' };
+    }
+  },
+
+  // Seed 20 default members with a default group
+  async seedDefaultMembersIfNeeded(): Promise<{ ok: boolean; created?: number; error?: string }> {
+    try {
+      const existingMembers = await this.listMembers({});
+      if (existingMembers.length > 0) {
+        return { ok: true, created: 0 };
+      }
+
+      // Create default group first
+      const groupId = crypto.randomUUID();
+      const now = serverTimestamp();
+      
+      await setDoc(doc(db, 'groups', groupId), {
+        name: 'مجموعة الصندوق',
+        description: 'المجموعة الأساسية لأعضاء الصندوق',
+        leaderId: null,
+        leaderName: '',
+        created_at: now,
+        status: 'نشط',
+      });
+
+      // 20 members from client specification
+      const members = [
+        'عبدالله بن شاكر الشريف',
+        'مازن عبدالله',
+        'شاكر عبدالله',
+        'خالد عبدالله',
+        'فيصل عبدالله',
+        'فراس فيصل',
+        'هشام بن فيصل',
+        'سليمان عبدالله الشريف',
+        'سيف سليمان',
+        'هيثم بن سيف',
+        'جميل سليمان',
+        'أيمن سليمان',
+        'طارق سليمان',
+        'خالد سليمان',
+        'طلال سليمان',
+        'شرف عبدالله الشريف',
+        'عبدالله شرف',
+        'عمر بن شرف',
+        'مهند شرف',
+        'عمار شرف',
+      ];
+
+      let created = 0;
+      for (let i = 0; i < members.length; i++) {
+        try {
+          await this.createMember({
+            name: members[i],
+            nationalId: `AUTO-${Date.now()}-${i}`, // placeholder, manager will update
+            birthDate: '1990-01-01', // placeholder
+            groupId,
+            groupName: 'مجموعة الصندوق',
+            memberStatus: 'نشط',
+            subscriptionStatus: 'متأخر',
+            joinDate: new Date().toISOString().split('T')[0],
+          });
+          created++;
+        } catch (memberError) {
+          console.warn(`Failed to create member ${members[i]}:`, memberError);
+        }
+      }
+
+      return { ok: true, created };
+    } catch (error: any) {
+      console.error('Error seeding default members:', error);
+      return { ok: false, error: error.message || 'فشل إنشاء الأعضاء الافتراضيين' };
+    }
   },
 };
 

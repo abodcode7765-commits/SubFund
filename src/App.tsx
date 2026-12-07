@@ -3,18 +3,21 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import { Routes, Route, Navigate, useNavigate, useLocation } from 'react-router-dom';
 import { useAuth, AuthProvider } from './contexts/AuthContext';
+import { GlobalLoadingProvider, useGlobalLoading } from './contexts/GlobalLoadingContext';
 import { firestoreService } from './services/firestore';
-import { LoadingScreen } from './components/auth/LoadingScreen';
 import { LoginPage } from './components/auth/LoginPage';
+import { ForcedPasswordChangePage } from './components/auth/ForcedPasswordChangePage';
 import { ProtectedRoute, PublicRoute } from './components/auth/ProtectedRoute';
 import { Sidebar } from './components/layout/Sidebar';
 import { Topbar } from './components/layout/Topbar';
 import { MobileBottomNav } from './components/layout/MobileBottomNav';
 import { ToastBanner } from './components/ui/SharedUI';
-import { OfflineBanner } from './components/ui/OfflineBanner';
+import { NetworkErrorOverlay } from './components/ui/SharedUI';
+import { GlobalLoadingOverlay } from './components/GlobalLoadingOverlay';
+import { ErrorBoundary } from './components/ErrorBoundary';
 import { DashboardPage } from './pages/DashboardPage';
 import { MembersPage } from './pages/MembersPage';
 import { GroupsPage } from './pages/GroupsPage';
@@ -29,7 +32,7 @@ import { UsersPage } from './pages/UsersPage';
 import { SettingsPage } from './pages/SettingsPage';
 import { AuditLogsPage } from './pages/AuditLogsPage';
 import { CashTransactionsPage } from './pages/CashTransactionsPage';
-import { createHandlers } from './handlers';
+import { useHandlers, lastManualYearConfigSave } from './handlers';
 import {
   Due,
   CashTransaction,
@@ -51,7 +54,8 @@ import {
 } from './types';
 
 function AppContent() {
-  const { user, loading, logout, hasPermission, refreshUser } = useAuth();
+  const { user, loading, isLoggingIn, logout, hasPermission, refreshUser, authInitialized } = useAuth();
+  const { startLoading, completeStage, isLoading: globalLoading, error: globalLoadingError } = useGlobalLoading();
   const navigate = useNavigate();
   const location = useLocation();
 
@@ -92,6 +96,10 @@ function AppContent() {
 
   const [dataLoaded, setDataLoaded] = useState(false);
   const [connectivityChecked, setConnectivityChecked] = useState(false);
+  const [networkError, setNetworkError] = useState(false);
+  const [isRetrying, setIsRetrying] = useState(false);
+  const [justAttemptedLogin, setJustAttemptedLogin] = useState(false);
+  const [adminAutoCreated, setAdminAutoCreated] = useState(false);
 
   const notify = (message: string, type: 'success' | 'info' | 'warning' = 'success') => {
     const id = Date.now();
@@ -101,25 +109,118 @@ function AppContent() {
     }, 3500);
   };
 
-  const loadAllData = useCallback(async () => {
+  // Periodic connectivity check functions - defined first to avoid temporal dead zone
+  const loadAllData = useCallback(async (showLoading = true): Promise<void> => {
     if (!user) return;
+    
+    if (showLoading) {
+      startLoading('initial_load');
+    }
+    
+    const loadWithFallback = async <T,>(promise: Promise<T>, fallback: T, label: string): Promise<T> => {
+      try {
+        return await promise;
+      } catch (error) {
+        console.warn(`Failed to load ${label}:`, error);
+        return fallback;
+      }
+    };
+    
+    // Determine what data each role can load based on Firestore rules
+    const isFundManager = user.role === 'مدير الصندوق';
+    const isGroupLeader = user.role === 'رئيس المجموعة';
+    const isQittaManager = user.role === 'مسؤول القطات';
+    
+    const groupIdForLeader = isGroupLeader ? user.groupId : undefined;
+    
+    const canLoadExpenses = isFundManager;
+    const canLoadQittat = isFundManager || isQittaManager;
+    const canLoadUsers = isFundManager;
+    const canLoadAuditLogs = isFundManager;
+    const canLoadCashTransactions = isFundManager;
+    const canLoadMarriageAids = isFundManager || isGroupLeader;
+    const canLoadMemberDirectory = isFundManager || isGroupLeader;
+    const canLoadGroups = isFundManager; // Group Leader can only GET their own group, not LIST
+    
     try {
-      const [m, g, yc, subs, d, p, e, q, ma, ct, s, u, md, al] = await Promise.all([
-        firestoreService.listMembers(user.role === 'رئيس المجموعة' && user.groupId ? { groupId: user.groupId } : {}),
-        firestoreService.listGroups(),
-        firestoreService.listYearConfigs(),
-        firestoreService.listSubscriptions(),
-        firestoreService.listDues(),
-        firestoreService.listPayments(),
-        firestoreService.listExpenses(),
-        firestoreService.listQittat(),
-        firestoreService.listMarriageAids(),
-        firestoreService.listCashTransactions(),
-        firestoreService.getSettings(),
-        firestoreService.listUsers(),
-        firestoreService.listMemberDirectory(),
-        firestoreService.listAuditLogs({ limit: 1000 }),
+      // Base data all roles need
+      completeStage('auth');
+      completeStage('settings');
+      
+      const baseDataPromises = [
+        loadWithFallback(firestoreService.listMembers(groupIdForLeader ? { groupId: groupIdForLeader } : {}), [], 'members'),
+        canLoadGroups 
+          ? loadWithFallback(firestoreService.listGroups(), [], 'groups')
+          : Promise.resolve([] as Group[]),
+        loadWithFallback(firestoreService.listYearConfigs(), [], 'yearConfigs'),
+        loadWithFallback(firestoreService.listSubscriptions(groupIdForLeader ? { groupId: groupIdForLeader } : {}), [], 'subscriptions'),
+        loadWithFallback(firestoreService.listDues(groupIdForLeader ? { groupId: groupIdForLeader } : {}), [], 'dues'),
+        loadWithFallback(firestoreService.listPayments(groupIdForLeader ? { groupId: groupIdForLeader } : {}), [], 'payments'),
+      ];
+      
+      const [m, g, yc, subs, d, p] = await Promise.all(baseDataPromises);
+
+      completeStage('members');
+      completeStage('groups');
+      completeStage('subscriptions');
+      
+      // Role-specific data
+      const [e, q, ma, ct, s, u, md, al] = await Promise.all([
+        canLoadExpenses 
+          ? loadWithFallback(firestoreService.listExpenses(groupIdForLeader ? { groupId: groupIdForLeader } : {}), [], 'expenses')
+          : Promise.resolve([] as Expense[]),
+        canLoadQittat 
+          ? loadWithFallback(firestoreService.listQittat(groupIdForLeader ? { groupId: groupIdForLeader } : {}), [], 'qittat')
+          : Promise.resolve([] as Qitta[]),
+        canLoadMarriageAids
+          ? loadWithFallback(
+              isFundManager 
+                ? firestoreService.listMarriageAids({}) 
+                : firestoreService.listMarriageAids({ groupId: groupIdForLeader }), 
+              [], 
+              'marriageAids'
+            )
+          : Promise.resolve([] as MarriageAid[]),
+        canLoadCashTransactions
+          ? loadWithFallback(firestoreService.listCashTransactions(), [], 'cashTransactions')
+          : Promise.resolve([] as CashTransaction[]),
+        loadWithFallback(firestoreService.getSettings(), {
+          fundName: 'صندوق الإشراف',
+          subName: 'ذوي محسن',
+          currency: 'ر.س',
+          city: 'الرياض',
+          notifyOnPayment: true,
+          notifyOnOverdue: true,
+          notifyOnMarriageAid: true,
+          monthlyReminderDay: 25,
+          compactTables: false,
+        }, 'settings'),
+        canLoadUsers
+          ? loadWithFallback(firestoreService.listUsers(), [], 'users')
+          : Promise.resolve([] as SystemUser[]),
+        canLoadMemberDirectory
+          ? loadWithFallback(
+              isFundManager 
+                ? firestoreService.listMemberDirectory() 
+                : firestoreService.listMemberDirectoryByGroup(groupIdForLeader!), 
+              [], 
+              'memberDirectory'
+            )
+          : Promise.resolve([] as Member[]),
+        canLoadAuditLogs
+          ? loadWithFallback(firestoreService.listAuditLogs({ limit: 1000 }), [], 'auditLogs')
+          : Promise.resolve([] as AuditLog[]),
       ]);
+
+      completeStage('payments');
+      completeStage('qittat');
+      completeStage('marriageAids');
+      completeStage('expenses');
+      completeStage('cashTransactions');
+      completeStage('users');
+      completeStage('memberDirectory');
+      completeStage('auditLogs');
+
       setMembers(m);
       setGroups(g);
       setYearConfigs(yc);
@@ -137,17 +238,126 @@ function AppContent() {
       setDataLoaded(true);
     } catch (error) {
       console.error('Error loading data:', error);
-      notify('فشل تحميل البيانات', 'warning');
+      notify('فشل تحميل بعض البيانات', 'warning');
     }
-  }, [user, notify]);
+   }, [user, user?.permissions, notify, completeStage]);
 
+  // Load data when user logs in
   useEffect(() => {
-    if (user && !dataLoaded) {
-      loadAllData();
+    if (user) {
+      startLoading('login_load', { showOverlay: true, minDuration: 5000 });
+      loadAllData(true);
     }
-  }, [user, dataLoaded, loadAllData]);
+  }, [user, loadAllData, startLoading]);
 
-  const handlers = createHandlers({
+  // Track when a login attempt just finished (isLoggingIn transitioned from true to false)
+  // to prevent showing "checking session" screen and dismissing LoginPage error
+  useEffect(() => {
+    if (!isLoggingIn && loading && !user) {
+      setJustAttemptedLogin(true);
+      // Reset after loading completes or a short timeout
+      const timer = setTimeout(() => setJustAttemptedLogin(false), 2000);
+      return () => clearTimeout(timer);
+    }
+  }, [isLoggingIn, loading, user]);
+
+  const handleNetworkError = useCallback(() => {
+    setNetworkError(true);
+    notify('انقطع الاتصال بالخادم', 'warning');
+  }, [notify]);
+
+  const handleNetworkRecovery = useCallback(async (showLoading = false) => {
+    if (networkError) {
+      // Prevent overwriting recent manual saves (within 30 seconds)
+      const timeSinceLastSave = Date.now() - lastManualYearConfigSave;
+      if (timeSinceLastSave < 30000) {
+        console.log('[App] Skipping background refresh - recent manual save detected');
+        setNetworkError(false);
+        notify('تم استعادة الاتصال', 'success');
+        return;
+      }
+      
+      setNetworkError(false);
+      notify('تم استعادة الاتصال', 'success');
+      // تحديث صامت في الخلفية بدون أوفرلاي (افتراضي)
+      // أو مع أوفرلاي إذا كان استدعاء يدوي من المستخدم
+      await loadAllData(showLoading);
+    }
+  }, [networkError, loadAllData, notify]);
+
+  const handleRetryConnection = useCallback(async () => {
+    setIsRetrying(true);
+    try {
+      // Test Firestore connectivity
+      const { db } = await import('./config/firebase');
+      const { doc, getDoc } = await import('firebase/firestore');
+      const testDoc = doc(db, 'counters', 'members_serial');
+      await getDoc(testDoc);
+      await handleNetworkRecovery(); // await ensures completion
+    } catch (error: any) {
+      // Distinguish between network errors and permission/not-found errors
+      const isNetworkError = error?.code === 'unavailable' || 
+                              error?.code === 'deadline-exceeded' ||
+                              error?.message?.includes('network') ||
+                              error?.message?.includes('offline') ||
+                              !navigator.onLine;
+      
+      const isNonNetworkError = error?.code === 'permission-denied' ||
+                                error?.code === 'not-found' ||
+                                error?.code === 'unauthenticated' ||
+                                error?.code === 'cancelled';
+      
+      if (isNetworkError && !isNonNetworkError) {
+        notify('الاتصال لا يزال مقطوعاً', 'warning');
+      } else {
+        // Permission/not-found error means connection works
+        await handleNetworkRecovery(true); // إعادة محاولة يدوية مع أوفرلاي
+      }
+    } finally {
+      setIsRetrying(false);
+    }
+  }, [handleNetworkRecovery, notify]);
+
+  // Connectivity polling - runs every 10 seconds
+  useEffect(() => {
+    const checkConnection = async () => {
+      try {
+        const { db } = await import('./config/firebase');
+        const { doc, getDoc } = await import('firebase/firestore');
+        const testDoc = doc(db, 'counters', 'members_serial');
+        await getDoc(testDoc);
+        // Connected - just clear error, don't auto-refresh (user can manual retry)
+        if (networkError) {
+          setNetworkError(false);
+          notify('تم استعادة الاتصال', 'success');
+        }
+      } catch (error: any) {
+        // Distinguish network errors from permission/not-found
+        const isNetworkError = error?.code === 'unavailable' || 
+                               error?.code === 'deadline-exceeded' ||
+                               error?.message?.includes('network') ||
+                               error?.message?.includes('offline') ||
+                               !navigator.onLine;
+        
+        const isNonNetworkError = error?.code === 'permission-denied' ||
+                                  error?.code === 'not-found' ||
+                                  error?.code === 'unauthenticated' ||
+                                  error?.code === 'cancelled';
+        
+        if (isNetworkError && !isNonNetworkError && !networkError) {
+          handleNetworkError();
+        }
+      }
+    };
+
+    // Run immediately
+    checkConnection();
+    // Poll every 10 seconds
+    const interval = setInterval(checkConnection, 10000);
+    return () => clearInterval(interval);
+  }, [networkError, notify, handleNetworkError]);
+
+  const handlers = useHandlers({
     members,
     setMembers,
     groups,
@@ -205,64 +415,138 @@ function AppContent() {
     navigate('/login', { replace: true });
   };
 
-  // Run connectivity check on mount
+  // Run connectivity check on mount - wait for auth, check once, then 2-sec polling handles the rest
   useEffect(() => {
-    const runConnectivityCheck = async () => {
-      try {
-        // 1. Check internet connectivity - use simple no-cors approach
-        const controller = new AbortController();
-        const timeoutId = setTimeout(() => controller.abort(), 5000);
-        await fetch('https://www.gstatic.com/firebasejs/10.12.0/firebase-app-compat.js', {
-          method: 'HEAD',
-          cache: 'no-cache',
-          signal: controller.signal,
-          mode: 'no-cors'
-        });
-        clearTimeout(timeoutId);
+    let cancelled = false;
 
-        // 2. Check Firestore connectivity
+    const runConnectivityCheck = async () => {
+      // Wait for auth to be fully initialized before checking connectivity
+      let waitCount = 0;
+      while (!authInitialized && waitCount < 20 && !cancelled) {
+        await new Promise(resolve => setTimeout(resolve, 100));
+        waitCount++;
+      }
+
+      if (cancelled) return;
+
+      try {
         const { db } = await import('./config/firebase');
         const { doc, getDoc } = await import('firebase/firestore');
-        const testDoc = doc(db, 'fund_settings', 'default');
+        const testDoc = doc(db, 'counters', 'members_serial');
         await getDoc(testDoc);
-
-        // 3. Auth state is checked by AuthContext via onAuthStateChanged
-        // Wait a bit for auth to initialize
-        await new Promise(resolve => setTimeout(resolve, 500));
-
-        setConnectivityChecked(true);
       } catch {
-        // If any check fails, still allow the app to proceed
-        // The LoadingScreen will show retry option
-        setConnectivityChecked(true);
+        // Ignore errors here - the 2-second polling will detect and show overlay
       }
+
+      if (!cancelled) setConnectivityChecked(true);
     };
 
     runConnectivityCheck();
-  }, []);
+    return () => { cancelled = true; };
+  }, [authInitialized]);
 
-  // Show LoadingScreen while connectivity check is running
+  // Auto-create admin user on first run (runs once after auth is initialized)
+  useEffect(() => {
+    if (!authInitialized || adminAutoCreated) return;
+
+    let cancelled = false;
+
+    const ensureAdminExists = async () => {
+      try {
+        const existing = await firestoreService.getUserByUsername('mohsen');
+        if (!cancelled) {
+          if (!existing) {
+            // Create default admin automatically
+            await firestoreService.seedAdminIfNeeded('mohsen', 'Mh123456@', 'محسن');
+            notify('تم إنشاء مدير الصندوق تلقائياً (المستخدم: mohsen / كلمة المرور: Mh123456@)', 'info');
+          }
+          
+          setAdminAutoCreated(true);
+        }
+      } catch (error) {
+        console.warn('Auto admin creation failed:', error);
+        if (!cancelled) {
+          setAdminAutoCreated(true);
+        }
+      }
+    };
+
+    ensureAdminExists();
+    return () => { cancelled = true; };
+  }, [authInitialized, adminAutoCreated, notify]);
+
+  // Auto-seed default members ONLY when fund manager (mohsen) logs in
+  useEffect(() => {
+    if (!user || user.username !== 'mohsen' || user.role !== 'مدير الصندوق') return;
+
+    let cancelled = false;
+
+    const seedMembersIfNeeded = async () => {
+      try {
+        const membersResult = await firestoreService.seedDefaultMembersIfNeeded();
+        if (!cancelled && membersResult.created && membersResult.created > 0) {
+          notify(`تم إنشاء ${membersResult.created} عضو افتراضي في مجموعة الصندوق`, 'info');
+        }
+      } catch (membersError) {
+        console.warn('Auto members seeding failed:', membersError);
+      }
+    };
+
+    seedMembersIfNeeded();
+    return () => { cancelled = true; };
+  }, [user, notify]);
+
+  // Show GlobalLoadingOverlay while connectivity check is running
   if (!connectivityChecked) {
-    return <LoadingScreen />;
+    return (
+      <>
+        <GlobalLoadingOverlay />
+        <NetworkErrorOverlay
+          isVisible={networkError}
+          onRetry={handleRetryConnection}
+        />
+      </>
+    );
   }
 
-  if (loading) {
+  // Show loading screen only during initial auth check (not during login or after login attempt)
+  if (loading && !user && !isLoggingIn && !justAttemptedLogin) {
     return (
-      <div className="min-h-screen flex items-center justify-center bg-[#F5F7FA]">
-        <div className="flex flex-col items-center gap-4">
-          <div className="w-8 h-8 border-4 border-[#2878C8] border-t-transparent rounded-full animate-spin" />
-          <p className="text-sm text-[#748399]">جاري التحقق من الجلسة...</p>
-        </div>
-      </div>
+      <>
+        <GlobalLoadingOverlay />
+        <NetworkErrorOverlay
+          isVisible={networkError}
+          onRetry={handleRetryConnection}
+        />
+      </>
     );
   }
 
   if (!user) {
     return (
-      <Routes>
-        <Route path="/login" element={<LoginPage />} />
-        <Route path="*" element={<Navigate to="/login" replace />} />
-      </Routes>
+      <>
+        <Routes>
+          <Route path="/login" element={<LoginPage />} />
+          <Route path="*" element={<Navigate to="/login" replace />} />
+        </Routes>
+        <NetworkErrorOverlay
+          isVisible={networkError}
+          onRetry={handleRetryConnection}
+        />
+      </>
+    );
+  }
+
+  // Force password change if required
+  if (user.mustChangePassword) {
+    return (
+      <>
+        <ForcedPasswordChangePage />
+        <NetworkErrorOverlay
+          isVisible={networkError}
+          onRetry={handleRetryConnection}
+        />
+      </>
     );
   }
 
@@ -282,7 +566,14 @@ function AppContent() {
       : undefined;
 
   return (
-    <div className="min-h-screen bg-[#F5F7FA] text-[#172B45]">
+    <>
+      <ToastBanner toast={toast} onDismiss={() => setToast(null)} />
+      <NetworkErrorOverlay
+        isVisible={networkError}
+        onRetry={handleRetryConnection}
+      />
+      <GlobalLoadingOverlay />
+      <div className="min-h-screen bg-[#F5F7FA] text-[#172B45]">
       <Sidebar
         activePage={activePage}
         allowedPages={user.permissions}
@@ -377,6 +668,8 @@ function AppContent() {
               onCreateDuesForYear={handlers.handleCreateDuesForYear}
               onRefreshDues={handlers.handleRefreshDues}
               onSelectMember={handleSelectMemberFromAnywhere}
+              onNavigate={handleNavigate}
+              notify={notify}
             />
           )}
 
@@ -424,6 +717,7 @@ function AppContent() {
             <MarriageAidPage
               marriageAids={marriageAids}
               members={members}
+              currentUser={user}
               onAddMarriageAid={handlers.handleAddMarriageAid}
               onDisburseAid={handlers.handleDisburseAid}
               onSelectMember={handleSelectMemberFromAnywhere}
@@ -495,9 +789,14 @@ function AppContent() {
               groups={groups}
               users={usersList}
               currentUser={user}
-              onSaveSettings={(next) => {
-                setSettings(next);
-                notify('تم حفظ إعدادات الصندوق بنجاح.');
+              onSaveSettings={async (next) => {
+                try {
+                  await firestoreService.updateFundSettings(next);
+                  setSettings(next);
+                  notify('تم حفظ إعدادات الصندوق بنجاح.');
+                } catch (error) {
+                  notify('فشل الحفظ: ' + (error instanceof Error ? error.message : 'خطأ غير معروف'), 'warning');
+                }
               }}
               onUpdateYearConfig={handlers.handleUpdateYearConfig}
               onNavigate={handleNavigate}
@@ -528,17 +827,17 @@ function AppContent() {
         onNavigate={handleNavigate}
         onOpenMenu={() => setMobileMenuOpen(true)}
       />
-
-      <ToastBanner toast={toast} onDismiss={() => setToast(null)} />
-      <OfflineBanner />
     </div>
+  </>
   );
 }
 
 export default function App() {
   return (
     <AuthProvider>
-      <AppContent />
+      <GlobalLoadingProvider>
+        <AppContent />
+      </GlobalLoadingProvider>
     </AuthProvider>
   );
 }

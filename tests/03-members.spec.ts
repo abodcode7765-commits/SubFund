@@ -2,36 +2,9 @@ import { test, expect } from '@playwright/test';
 
 test.describe('Members Page', () => {
   test.beforeEach(async ({ page }) => {
-    await page.goto('/login');
-    await page.waitForLoadState('networkidle');
-    await page.waitForTimeout(1000);
-    await page.locator('#login-username').fill('m.mohsen');
-    await page.locator('#login-password').fill('password123');
-    await page.locator('button[type="submit"]').click();
-    // Wait for either dashboard navigation or error message
-    await page.waitForTimeout(10000);
-    const currentUrl = page.url();
-    console.log('After login click, URL:', currentUrl);
-    
-    // Check for error message
-    const errorElements = await page.locator('[class*="error"], [class*="alert"], [class*="Error"], [class*="Alert"], [role="alert"]').all();
-    for (const el of errorElements) {
-      const text = await el.textContent();
-      if (text && text.trim()) {
-        console.log('Error element found:', text.trim());
-      }
-    }
-    
-    // If still on login page, login failed
-    if (currentUrl.includes('/login')) {
-      console.log('LOGIN FAILED - still on login page');
-      const bodyText = await page.locator('body').textContent();
-      console.log('Page content:', bodyText?.substring(0, 500));
-    }
-    
-    await page.waitForTimeout(3000);
     await page.goto('/members');
-    await page.waitForTimeout(3000);
+    await page.waitForLoadState('domcontentloaded');
+    await page.waitForTimeout(2000);
   });
 
   test('should load members page without errors', async ({ page }) => {
@@ -131,18 +104,9 @@ test.describe('Members Page', () => {
 
 test.describe('Members - Mobile', () => {
   test.beforeEach(async ({ page }) => {
-    await page.goto('/login');
-    await page.waitForLoadState('networkidle');
-    await page.waitForTimeout(1000);
-    await page.locator('#login-username').fill('m.mohsen');
-    await page.locator('#login-password').fill('password123');
-    await page.locator('button[type="submit"]').click();
-    // Wait for URL change to dashboard (commit = navigation committed, don't wait for load)
-    await page.waitForURL('**/dashboard', { timeout: 30000, waitUntil: 'commit' });
-    console.log('After login, URL:', page.url());
-    await page.waitForTimeout(3000);
     await page.goto('/members');
-    await page.waitForTimeout(3000);
+    await page.waitForLoadState('domcontentloaded');
+    await page.waitForTimeout(2000);
   });
 
   test('should have no horizontal overflow', async ({ page }) => {

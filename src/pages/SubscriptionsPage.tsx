@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useCallback, useEffect } from 'react';
 import {
   CalendarPlus,
   Check,
@@ -14,6 +14,7 @@ import {
   SlidersHorizontal,
   RefreshCw,
   FileText,
+  AlertCircle,
 } from 'lucide-react';
 import {
   Member,
@@ -23,6 +24,7 @@ import {
   YearConfig,
   Due,
   DueType,
+  PageId,
 } from '../types';
 import { ARABIC_MONTHS } from '../data/mockData';
 import { Modal, PageHeader, StatCard, StatusIndicator } from '../components/ui/SharedUI';
@@ -32,6 +34,7 @@ import {
   createDefaultSubscription,
   formatCurrency,
   getDefaultActiveYear,
+  isEligibleForFund,
   isFutureScheduledYear,
   roundCurrency,
   toHalalas,
@@ -95,13 +98,15 @@ export function SubscriptionsPage({
   onCreateDuesForYear,
   onRefreshDues,
   onSelectMember,
+  onNavigate,
+  notify,
 }: {
   members: Member[];
   yearConfigs: YearConfig[];
   subscriptions: MemberYearSubscription[];
   dues: Due[];
   currentUser: SystemUser;
-  onAddYearConfig: (config: YearConfig) => { ok: boolean; error?: string };
+  onAddYearConfig: (config: YearConfig) => Promise<{ ok: boolean; error?: string }>;
   onUpdateYearConfig: (config: YearConfig) => void;
   onToggleMonthStatus: (memberId: string, year: number, monthIndex: number) => void;
   onUpdateSubscriptionDetails: (
@@ -113,6 +118,8 @@ export function SubscriptionsPage({
   onCreateDuesForYear: (year: number) => Promise<{ ok: boolean; error?: string; created?: number }>;
   onRefreshDues: (year?: number) => Promise<void>;
   onSelectMember: (memberId: string) => void;
+  onNavigate?: (page: PageId) => void;
+  notify: (message: string, type?: 'success' | 'info' | 'warning') => void;
 }) {
   const isGroupLeader = currentUser.role === 'رئيس المجموعة';
   const canEdit = currentUser.role === 'مدير الصندوق';
@@ -121,6 +128,9 @@ export function SubscriptionsPage({
     isGroupLeader && currentUser.groupId
       ? members.filter((m) => m.groupId === currentUser.groupId)
       : members;
+
+  // Eligible members for fund (15+ years old) - only these participate in fund
+  const eligibleMembers = scopedMembers.filter((m) => isEligibleForFund(m.birthDate));
 
   const [selectedYear, setSelectedYear] = useState<number>(() =>
     getDefaultActiveYear(yearConfigs)
@@ -140,6 +150,9 @@ export function SubscriptionsPage({
 
   const [editFoundingFee, setEditFoundingFee] = useState(activeConfig?.foundingFee ?? 200);
   const [editMonthlyFee, setEditMonthlyFee] = useState(activeConfig?.monthlyFee ?? 50);
+
+  // Track if user is actively editing year fees to prevent prop-sync conflicts
+  const isEditingYearFeesRef = useRef(false);
 
   // Detailed member-month partial edit modal
   const [detailEditMember, setDetailEditMember] = useState<Member | null>(null);
@@ -163,39 +176,44 @@ export function SubscriptionsPage({
       (activeConfig?.monthlyFee ?? 0) * (activeConfig?.monthsCount ?? 12)
   );
 
-  // Compute dynamic totals from dues
-  let expectedTotalFund = 0;
-  let totalCollectedFund = 0;
-  let totalRemainingFund = 0;
-
+  // Compute dynamic totals from dues, fallback to expected from eligibleMembers if no dues created yet
   const yearDues = dues.filter(d => d.year === selectedYear);
   const foundingDues = yearDues.filter(d => d.type === 'founding');
   const monthlyDues = yearDues.filter(d => d.type === 'monthly');
+  
+  const hasDues = foundingDues.length > 0 || monthlyDues.length > 0;
+  const expectedFoundingTotal = roundCurrency((activeConfig?.foundingFee ?? 0) * eligibleMembers.length);
+  const expectedMonthlyTotal = roundCurrency((activeConfig?.monthlyFee ?? 0) * (activeConfig?.monthsCount ?? 12) * eligibleMembers.length);
+  const expectedTotalFromMembers = expectedFoundingTotal + expectedMonthlyTotal;
 
-  expectedTotalFund = foundingDues.reduce((sum, d) => sum + d.amountDue, 0) +
-    monthlyDues.reduce((sum, d) => sum + d.amountDue, 0);
-  totalCollectedFund = foundingDues.reduce((sum, d) => sum + d.amountPaid, 0) +
-    monthlyDues.reduce((sum, d) => sum + d.amountPaid, 0);
-  totalRemainingFund = foundingDues.reduce((sum, d) => sum + d.amountRemaining, 0) +
-    monthlyDues.reduce((sum, d) => sum + d.amountRemaining, 0);
+  let expectedTotalFund = hasDues
+    ? foundingDues.reduce((sum, d) => sum + d.amountDue, 0) + monthlyDues.reduce((sum, d) => sum + d.amountDue, 0)
+    : expectedTotalFromMembers;
+  let totalCollectedFund = hasDues
+    ? foundingDues.reduce((sum, d) => sum + d.amountPaid, 0) + monthlyDues.reduce((sum, d) => sum + d.amountPaid, 0)
+    : 0;
+  let totalRemainingFund = hasDues
+    ? foundingDues.reduce((sum, d) => sum + d.amountRemaining, 0) + monthlyDues.reduce((sum, d) => sum + d.amountRemaining, 0)
+    : expectedTotalFromMembers;
 
-  const totalFoundingAll = roundCurrency(activeConfig.foundingFee * scopedMembers.length);
+  const totalFoundingAll = roundCurrency(activeConfig.foundingFee * eligibleMembers.length);
 
-  const filteredMembers = scopedMembers.filter((m) =>
+  const filteredMembers = eligibleMembers.filter((m) =>
     !search.trim()
       ? true
       : m.name.includes(search.trim()) ||
         m.groupName.includes(search.trim()) ||
-        String(m.serial).includes(search.trim())
+        String(m.serial).includes(search.trim()) ||
+        (m.nationalId ?? '').includes(search.trim())
   );
 
-  const handleCreateYear = (e: React.FormEvent) => {
+  const handleCreateYear = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!Number.isInteger(newYear) || newYear < 1300 || newYear > 2200) {
       setYearError('يرجى إدخال سنة مالية صحيحة (مثال: 1447 أو 2027).');
       return;
     }
-    const res = onAddYearConfig({
+    const res = await onAddYearConfig({
       year: newYear,
       foundingFee: Math.max(0, newFoundingFee),
       monthlyFee: Math.max(0, newMonthlyFee),
@@ -230,11 +248,6 @@ export function SubscriptionsPage({
 
   const handleRefresh = async () => {
     await onRefreshDues(selectedYear);
-  };
-
-  const notify = (message: string, type: 'success' | 'info' | 'warning' = 'success') => {
-    // This will be handled by the parent's notify via toast
-    console.log(`[${type}] ${message}`);
   };
 
   return (
@@ -292,6 +305,7 @@ export function SubscriptionsPage({
                     onClick={handleCreateDues}
                     disabled={creatingDues}
                     className="h-10 inline-flex items-center gap-1.5 px-3.5 rounded-xl bg-[#16A36A] hover:bg-[#128a59] text-white text-xs sm:text-sm font-semibold transition-colors cursor-pointer disabled:opacity-50"
+                    title="إنشاء مستحقات التأسيس والأشهر لجميع الأعضاء النشطين لهذه السنة"
                   >
                     {creatingDues ? (
                       <>
@@ -301,7 +315,7 @@ export function SubscriptionsPage({
                     ) : (
                       <>
                         <FileText className="w-4 h-4" />
-                        <span>إنشاء المستحقات</span>
+                        <span>إنشاء مستحقات ({eligibleMembers.length} عضو × {1 + activeConfig.monthsCount} مستحق)</span>
                       </>
                     )}
                   </button>
@@ -341,7 +355,7 @@ export function SubscriptionsPage({
         <StatCard
           title="إجمالي رسوم التأسيس"
           value={formatCurrency(foundingDues.reduce((sum, d) => sum + d.amountDue, 0))}
-          subtitle={`${formatCurrency(activeConfig.foundingFee)} × ${scopedMembers.length} عضواً`}
+          subtitle={`${formatCurrency(activeConfig.foundingFee)} × ${eligibleMembers.length} عضواً`}
           icon={Coins}
           accent="blue"
         />
@@ -530,20 +544,24 @@ export function SubscriptionsPage({
                       </span>
                     </td>
 
-                    {monthlyDuesMember.map((due) => (
-                      <td key={due.id} className="py-3 px-1.5 text-center">
-                        <MonthCellBadge
-                          status={due.status as MonthCellStatus}
-                          paidAmt={due.amountPaid}
-                          monthlyFee={activeConfig.monthlyFee}
-                          disabled={!canEdit}
-                          onClick={() => {
-                            // Navigate to payments page with this due pre-selected
-                            console.log('Pay due:', due.id);
-                          }}
-                        />
-                      </td>
-                    ))}
+                    {ARABIC_MONTHS.slice(0, activeConfig.monthsCount).map((month, monthIdx) => {
+                      const due = monthlyDuesMember.find(d => d.monthKey === monthIdx);
+                      const status = (due?.status as MonthCellStatus) ?? (isFutureUntouched ? 'upcoming' : 'overdue');
+                      const paidAmt = due?.amountPaid ?? 0;
+                      return (
+                        <td key={monthIdx} className="py-3 px-1.5 text-center">
+                          <MonthCellBadge
+                            status={status}
+                            paidAmt={paidAmt}
+                            monthlyFee={activeConfig.monthlyFee}
+                            disabled={!canEdit}
+                            onClick={() => {
+                              onNavigate?.('payments');
+                            }}
+                          />
+                        </td>
+                      );
+                    })}
 
                     <td className="py-3 px-3 text-center font-bold text-[#172B45] tabular-nums whitespace-nowrap">
                       {formatCurrency(totals.totalDue)}
@@ -623,6 +641,7 @@ export function SubscriptionsPage({
               value={newYear}
               onChange={(e) => setNewYear(Number(e.target.value) || 0)}
               placeholder="مثال: 1447 أو 2036"
+              inputMode="decimal"
               className="w-full h-11 px-3.5 rounded-xl border border-slate-200 text-sm tabular-nums focus:outline-none focus:border-[#2878C8]"
             />
           </div>
@@ -637,6 +656,7 @@ export function SubscriptionsPage({
               step="0.01"
               value={newFoundingFee}
               onChange={(e) => setNewFoundingFee(Number(e.target.value) || 0)}
+              inputMode="decimal"
               className="w-full h-11 px-3.5 rounded-xl border border-slate-200 text-sm tabular-nums focus:outline-none focus:border-[#2878C8]"
             />
           </div>
@@ -651,6 +671,7 @@ export function SubscriptionsPage({
               step="0.01"
               value={newMonthlyFee}
               onChange={(e) => setNewMonthlyFee(Number(e.target.value) || 0)}
+              inputMode="decimal"
               className="w-full h-11 px-3.5 rounded-xl border border-slate-200 text-sm tabular-nums focus:outline-none focus:border-[#2878C8]"
             />
           </div>
@@ -700,7 +721,7 @@ export function SubscriptionsPage({
               year: activeConfig.year,
               foundingFee: Math.max(0, editFoundingFee),
               monthlyFee: Math.max(0, editMonthlyFee),
-              monthsCount: 12,
+              monthsCount: activeConfig.monthsCount ?? 12,
             });
             setEditYearOpen(false);
           }}
@@ -716,7 +737,12 @@ export function SubscriptionsPage({
               min={0}
               step="0.01"
               value={editFoundingFee}
-              onChange={(e) => setEditFoundingFee(Number(e.target.value) || 0)}
+              onChange={(e) => {
+                isEditingYearFeesRef.current = true;
+                setEditFoundingFee(Number(e.target.value) || 0);
+              }}
+              onBlur={() => { isEditingYearFeesRef.current = false; }}
+              inputMode="decimal"
               className="w-full h-11 px-3.5 rounded-xl border border-slate-200 text-sm tabular-nums focus:outline-none focus:border-[#2878C8]"
             />
           </div>
@@ -730,7 +756,12 @@ export function SubscriptionsPage({
               min={0}
               step="0.01"
               value={editMonthlyFee}
-              onChange={(e) => setEditMonthlyFee(Number(e.target.value) || 0)}
+              onChange={(e) => {
+                isEditingYearFeesRef.current = true;
+                setEditMonthlyFee(Number(e.target.value) || 0);
+              }}
+              onBlur={() => { isEditingYearFeesRef.current = false; }}
+              inputMode="decimal"
               className="w-full h-11 px-3.5 rounded-xl border border-slate-200 text-sm tabular-nums focus:outline-none focus:border-[#2878C8]"
             />
           </div>
@@ -780,15 +811,16 @@ export function SubscriptionsPage({
               <label className="block text-xs font-bold text-[#172B45] mb-1.5">
                 المدفوع من رسوم التأسيس (الحد الأقصى {formatCurrency(activeConfig.foundingFee)})
               </label>
-              <input
-                type="number"
-                min={0}
-                max={activeConfig.foundingFee}
-                step="0.01"
-                value={detailFoundingPaid}
-                onChange={(e) => setDetailFoundingPaid(Number(e.target.value) || 0)}
-                className="w-full h-11 px-3.5 rounded-xl border border-slate-200 text-sm font-bold tabular-nums focus:outline-none focus:border-[#2878C8]"
-              />
+               <input
+                 type="number"
+                 min={0}
+                 max={activeConfig.foundingFee}
+                 step="0.01"
+                 value={detailFoundingPaid}
+                 onChange={(e) => setDetailFoundingPaid(Number(e.target.value) || 0)}
+                 inputMode="decimal"
+                 className="w-full h-11 px-3.5 rounded-xl border border-slate-200 text-sm font-bold tabular-nums focus:outline-none focus:border-[#2878C8]"
+               />
             </div>
 
             <div>
@@ -810,6 +842,7 @@ export function SubscriptionsPage({
                         next[idx] = Number(e.target.value) || 0;
                         setDetailMonthAmounts(next);
                       }}
+                      inputMode="decimal"
                       className="w-full h-9 px-2.5 rounded-lg border border-slate-200 bg-white text-xs font-bold tabular-nums focus:outline-none focus:border-[#2878C8]"
                     />
                   </div>

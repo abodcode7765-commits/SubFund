@@ -35,6 +35,7 @@ import {
   formatCurrency,
   getDefaultActiveYear,
   getTodayIsoDate,
+  isEligibleForFund,
   roundCurrency,
   subtractCurrency,
   toHalalas,
@@ -92,10 +93,9 @@ export function PaymentsPage({
   const [editingPayment, setEditingPayment] = useState<PaymentRecord | null>(null);
   const [detailPayment, setDetailPayment] = useState<PaymentRecord | null>(null);
 
-  const [memberId, setMemberId] = useState(members[0]?.id ?? '');
-  const [year, setYear] = useState(() => getDefaultActiveYear(yearConfigs));
+  const [memberId, setMemberId] = useState<string>('');
+  const [year, setYear] = useState<number | ''>('');
   const [paidAmount, setPaidAmount] = useState<number>(0);
-  const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('تحويل بنكي');
   const [date, setDate] = useState(getTodayIsoDate());
   const [notes, setNotes] = useState('');
   const [formError, setFormError] = useState('');
@@ -105,10 +105,10 @@ export function PaymentsPage({
   const [selectedDues, setSelectedDues] = useState<{ dueId: string; amount: number }[]>([]);
   const [showDuesPicker, setShowDuesPicker] = useState(false);
 
-  const activeCfg = yearConfigs.find((y) => y.year === year) ?? yearConfigs[0];
+  const activeCfg = yearConfigs.find((y) => y.year === Number(year)) ?? yearConfigs[0];
   const currentSub =
-    subscriptions.find((s) => s.memberId === memberId && s.year === year) ??
-    (memberId ? createDefaultSubscription(memberId, year) : undefined);
+    subscriptions.find((s) => s.memberId === memberId && s.year === Number(year)) ??
+    (memberId ? createDefaultSubscription(memberId, Number(year)) : undefined);
   const currentTotals = computeMemberYearTotals(currentSub, activeCfg);
 
   // Get unpaid dues for selected member/year
@@ -123,11 +123,29 @@ export function PaymentsPage({
     );
   }, [dues, memberId, year]);
 
-  const totalUnpaidDuesAmount = memberUnpaidDues.reduce((sum, d) => sum + d.amountRemaining, 0);
+  const totalUnpaidDuesAmount = useMemo(
+    () => memberUnpaidDues.reduce((sum, d) => sum + d.amountRemaining, 0),
+    [memberUnpaidDues]
+  );
+
+  const isGroupLeader = currentUser.role === 'رئيس المجموعة';
+  const groupLeaderGroupId = isGroupLeader ? currentUser.groupId : undefined;
+
+  // Eligible members for fund (15+ years old)
+  const eligibleMembers = useMemo(() => {
+    const baseMembers = isGroupLeader && groupLeaderGroupId
+      ? members.filter((m) => m.groupId === groupLeaderGroupId)
+      : members;
+    return baseMembers.filter((m) => isEligibleForFund(m.birthDate));
+  }, [members, isGroupLeader, groupLeaderGroupId]);
 
   // Paginated and filtered payments - use useMemo for performance
   const filtered = useMemo(() => {
     return payments.filter((p) => {
+      // Group leader restriction: only show payments from their group
+      if (groupLeaderGroupId && p.groupId !== groupLeaderGroupId) {
+        return false;
+      }
       const q = search.trim();
       const matchesSearch =
         !q ||
@@ -142,7 +160,7 @@ export function PaymentsPage({
       const matchesStatus = statusFilter === 'all' || p.status === statusFilter;
       return matchesSearch && matchesYear && matchesGroup && matchesStatus;
     });
-  }, [payments, search, yearFilter, groupFilter, statusFilter, groups]);
+  }, [payments, search, yearFilter, groupFilter, statusFilter, groups, groupLeaderGroupId]);
 
   // Pagination
   const totalPages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
@@ -165,16 +183,16 @@ export function PaymentsPage({
   const latestYear = getDefaultActiveYear(yearConfigs);
   const latestCfg = yearConfigs.find((y) => y.year === latestYear);
   const totalOutstandingSubscriptions = useMemo(() => addCurrency(
-    ...members.map((m) => {
+    ...eligibleMembers.map((m) => {
       const sub =
         subscriptions.find((s) => s.memberId === m.id && s.year === latestYear) ??
         createDefaultSubscription(m.id, latestYear);
       return computeMemberYearTotals(sub, latestCfg).remaining;
     })
-  ), [members, subscriptions, latestCfg]);
+  ), [eligibleMembers, subscriptions, latestCfg]);
 
   const openAddModal = useCallback(() => {
-    const defaultMember = members[0];
+    const defaultMember = eligibleMembers[0];
     const defaultYear = getDefaultActiveYear(yearConfigs);
     const sub = defaultMember
       ? subscriptions.find(
@@ -188,21 +206,19 @@ export function PaymentsPage({
     setMemberId(defaultMember?.id ?? '');
     setYear(defaultYear);
     setPaidAmount(totals.remaining);
-    setPaymentMethod('تحويل بنكي');
     setDate(getTodayIsoDate());
     setNotes('');
     setFormError('');
     setSelectedDues([]);
     setShowDuesPicker(false);
     setModalOpen(true);
-  }, [members, subscriptions, yearConfigs]);
+  }, [eligibleMembers, subscriptions, yearConfigs]);
 
   const openEditModal = useCallback((pay: PaymentRecord) => {
     setEditingPayment(pay);
     setMemberId(pay.memberId);
     setYear(pay.year);
     setPaidAmount(pay.amount);
-    setPaymentMethod(pay.paymentMethod);
     setDate(pay.date);
     setNotes(pay.notes);
     setFormError('');
@@ -268,7 +284,7 @@ export function PaymentsPage({
     e.preventDefault();
     if (isSubmitting) return;
 
-    const member = members.find((m) => m.id === memberId);
+    const member = eligibleMembers.find((m) => m.id === memberId);
     if (!member) {
       setFormError('يرجى اختيار عضو صحيح.');
       return;
@@ -303,9 +319,9 @@ export function PaymentsPage({
         nationalId: member.nationalId,
         groupId: member.groupId,
         groupName: member.groupName,
-        year,
+        year: Number(year),
         amount: paidAmount,
-        paymentMethod,
+        paymentMethod: 'نقدي' as PaymentMethod,
         date,
         notes: notes.trim() || (isPartial ? `سداد جزئي بمبلغ ${formatCurrency(paidAmount)}.` : `سداد مكتمل لسنة ${year}.`),
         allocatedToFounding: selectedDues.some((d) => {
@@ -479,7 +495,6 @@ export function PaymentsPage({
                 <th className="py-3.5 px-4">المستحق قبل</th>
                 <th className="py-3.5 px-4">المدفوع</th>
                 <th className="py-3.5 px-4">المتبقي بعد</th>
-                <th className="py-3.5 px-4">طريقة الدفع</th>
                 <th className="py-3.5 px-4">التاريخ</th>
                 <th className="py-3.5 px-4">الحالة</th>
                 <th className="py-3.5 px-4 text-center">إجراء</th>
@@ -518,9 +533,6 @@ export function PaymentsPage({
                     {formatCurrency(pay.remainingAmount)}
                   </td>
                   <td className="py-3.5 px-4 text-xs text-[#172B45] whitespace-nowrap">
-                    {pay.paymentMethod}
-                  </td>
-                  <td className="py-3.5 px-4 text-xs text-[#748399] tabular-nums whitespace-nowrap">
                     {pay.date}
                   </td>
                   <td className="py-3.5 px-4 whitespace-nowrap">
@@ -609,7 +621,7 @@ export function PaymentsPage({
                     {pay.memberName}
                   </button>
                   <div className="text-[11px] text-[#748399] truncate">
-                    {pay.groupName} · {pay.paymentMethod}
+                    {pay.groupName}
                   </div>
                 </div>
                 <StatusIndicator
@@ -739,10 +751,6 @@ export function PaymentsPage({
                 </strong>
               </div>
               <div className="flex justify-between">
-                <span className="text-[#748399]">طريقة الدفع:</span>
-                <strong>{detailPayment.paymentMethod}</strong>
-              </div>
-              <div className="flex justify-between">
                 <span className="text-[#748399]">تاريخ السداد:</span>
                 <strong className="tabular-nums">{detailPayment.date}</strong>
               </div>
@@ -790,14 +798,21 @@ export function PaymentsPage({
               <select
                 value={memberId}
                 disabled={Boolean(editingPayment)}
-                onChange={(e) => handleMemberOrYearChange(e.target.value, year)}
+                onChange={(e) => handleMemberOrYearChange(e.target.value, Number(year) || 0)}
                 className="w-full h-11 px-3.5 rounded-xl border border-slate-200 text-sm disabled:bg-slate-100 focus:outline-none focus:border-[#2878C8]"
               >
-                {members.map((m) => (
-                  <option key={m.id} value={m.id}>
-                    {m.name} ({m.groupName})
-                  </option>
-                ))}
+                {eligibleMembers.length === 0 ? (
+                  <option value="" disabled>لا يوجد أعضاء متاحين (العمر أقل من 15 سنة)</option>
+                ) : (
+                  <>
+                    <option value="" disabled>اختر العضو...</option>
+                    {eligibleMembers.map((m) => (
+                      <option key={m.id} value={m.id}>
+                        {m.name} ({m.groupName})
+                      </option>
+                    ))}
+                  </>
+                )}
               </select>
             </div>
             <div>
@@ -805,12 +820,13 @@ export function PaymentsPage({
               <select
                 value={year}
                 disabled={Boolean(editingPayment)}
-                onChange={(e) => handleMemberOrYearChange(memberId, Number(e.target.value))}
+                onChange={(e) => handleMemberOrYearChange(memberId, Number(e.target.value) || 0)}
                 className="w-full h-11 px-3.5 rounded-xl border border-slate-200 text-sm disabled:bg-slate-100 focus:outline-none focus:border-[#2878C8]"
               >
+                <option value="">اختر السنة المالية</option>
                 {yearConfigs.map((y) => (
                   <option key={y.year} value={y.year}>
-                    {y.year} (التأسيس {y.foundingFee} + الشهري {y.monthlyFee} ر.س)
+                    {y.year} (التأسيس {formatCurrency(y.foundingFee)} + الشهري {formatCurrency(y.monthlyFee)} ر.س)
                   </option>
                 ))}
               </select>
@@ -977,19 +993,6 @@ export function PaymentsPage({
             </div>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-            <div>
-              <label className="block text-xs font-bold text-[#172B45] mb-1.5">طريقة الدفع</label>
-              <select
-                value={paymentMethod}
-                onChange={(e) => setPaymentMethod(e.target.value as PaymentMethod)}
-                className="w-full h-11 px-3.5 rounded-xl border border-slate-200 text-sm focus:outline-none focus:border-[#2878C8]"
-              >
-                <option value="تحويل بنكي">تحويل بنكي</option>
-                <option value="نقدي">نقدي</option>
-                <option value="شيك">شيك</option>
-              </select>
-            </div>
             <div>
               <label className="block text-xs font-bold text-[#172B45] mb-1.5">تاريخ الدفع</label>
               <input
@@ -1000,7 +1003,6 @@ export function PaymentsPage({
                 className="w-full h-11 px-3.5 rounded-xl border border-slate-200 text-sm tabular-nums focus:outline-none focus:border-[#2878C8]"
               />
             </div>
-          </div>
 
           <div>
             <label className="block text-xs font-bold text-[#172B45] mb-1.5">ملاحظات</label>

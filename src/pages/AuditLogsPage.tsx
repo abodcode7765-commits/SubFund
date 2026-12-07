@@ -85,8 +85,8 @@ export function AuditLogsPage({
       const matchAction = actionFilter === 'all' || log.action === actionFilter;
       const matchPerformedBy =
         performedByFilter === 'all' || log.performedByUid === performedByFilter;
-      const matchFromDate = !fromDate || (log.timestamp && log.timestamp >= fromDate);
-      const matchToDate = !toDate || (log.timestamp && log.timestamp <= toDate);
+      const matchFromDate = !fromDate || (log.timestamp && new Date(log.timestamp) >= new Date(fromDate));
+      const matchToDate = !toDate || (log.timestamp && new Date(log.timestamp) <= new Date(toDate));
       return matchSearch && matchAction && matchPerformedBy && matchFromDate && matchToDate;
     });
   }, [auditLogs, search, actionFilter, performedByFilter, fromDate, toDate]);
@@ -121,6 +121,7 @@ export function AuditLogsPage({
   const formatTimestamp = (ts: any): string => {
     if (!ts) return '—';
     const date = ts.toDate ? ts.toDate() : new Date(ts);
+    if (isNaN(date.getTime())) return '—';
     return date.toLocaleString('ar-SA', {
       year: 'numeric',
       month: '2-digit',
@@ -375,96 +376,98 @@ export function AuditLogsPage({
       </div>
 
       {/* View Audit Log Detail Modal */}
-      <div
-        className={`fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 transition-opacity ${detailLog ? 'opacity-100' : 'opacity-0 pointer-events-none'}`}
-        onClick={() => setDetailLog(null)}
-      >
+      {detailLog && (
         <div
-          className="bg-white rounded-2xl w-full max-w-2xl max-h-[80vh] overflow-hidden flex flex-col shadow-2xl"
-          onClick={(e) => e.stopPropagation()}
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 transition-opacity"
+          onClick={() => setDetailLog(null)}
         >
-          <div className="flex items-center justify-between px-5 py-4 border-b border-slate-200">
-            <div className="flex items-center gap-2.5">
-              <div className="w-9 h-9 rounded-xl bg-[#EAF3FC] text-[#2878C8] flex items-center justify-center shrink-0">
-                <Shield className="w-5 h-5" />
+          <div
+            className="bg-white rounded-2xl w-full max-w-2xl max-h-[80vh] overflow-hidden flex flex-col shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between px-5 py-4 border-b border-slate-200">
+              <div className="flex items-center gap-2.5">
+                <div className="w-9 h-9 rounded-xl bg-[#EAF3FC] text-[#2878C8] flex items-center justify-center shrink-0">
+                  <Shield className="w-5 h-5" />
+                </div>
+                <div>
+                  <div className="text-base font-bold text-[#172B45]">تفاصيل عملية التدقيق</div>
+                  <div className="text-xs text-[#748399]">{getActionLabel(detailLog.action)}</div>
+                </div>
               </div>
-              <div>
-                <div className="text-base font-bold text-[#172B45]">تفاصيل عملية التدقيق</div>
-                <div className="text-xs text-[#748399]">{getActionLabel(detailLog.action)}</div>
-              </div>
-            </div>
-            <button
-              type="button"
-              onClick={() => setDetailLog(null)}
-              className="p-2 rounded-lg text-[#748399] hover:bg-slate-100 hover:text-[#172B45] transition-colors cursor-pointer"
-            >
-              <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
-              </svg>
-            </button>
-          </div>
-
-          <div className="flex-1 overflow-y-auto p-5 space-y-5">
-            <div className="grid grid-cols-2 gap-4 p-4 rounded-xl bg-[#F8FAFC] border border-slate-200/80">
-              <div>
-                <div className="text-[11px] text-[#748399] mb-0.5">نوع العملية</div>
-                <div className="font-semibold text-[#123B70]">{getActionLabel(detailLog.action)}</div>
-              </div>
-              <div>
-                <div className="text-[11px] text-[#748399] mb-0.5">الوقت</div>
-                <div className="font-semibold text-[#172B45] tabular-nums">{formatTimestamp(detailLog.timestamp)}</div>
-              </div>
-              <div>
-                <div className="text-[11px] text-[#748399] mb-0.5">المنفذ</div>
-                <div className="font-semibold text-[#172B45]">{detailLog.performedByName}</div>
-              </div>
-              <div>
-                <div className="text-[11px] text-[#748399] mb-0.5">الدور</div>
-                <StatusIndicator
-                  label={detailLog.performedByRole}
-                  tone={
-                    detailLog.performedByRole === 'مدير الصندوق'
-                      ? 'info'
-                      : detailLog.performedByRole === 'رئيس المجموعة'
-                        ? 'warning'
-                        : 'success'
-                  }
-                />
-              </div>
+              <button
+                type="button"
+                onClick={() => setDetailLog(null)}
+                className="p-2 rounded-lg text-[#748399] hover:bg-slate-100 hover:text-[#172B45] transition-colors cursor-pointer"
+              >
+                <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
+                </svg>
+              </button>
             </div>
 
-            {detailLog.targetEntityType && (
+            <div className="flex-1 overflow-y-auto p-5 space-y-5">
               <div className="grid grid-cols-2 gap-4 p-4 rounded-xl bg-[#F8FAFC] border border-slate-200/80">
                 <div>
-                  <div className="text-[11px] text-[#748399] mb-0.5">نوع الكيان المتأثر</div>
-                  <div className="font-semibold text-[#172B45]">{detailLog.targetEntityType}</div>
+                  <div className="text-[11px] text-[#748399] mb-0.5">نوع العملية</div>
+                  <div className="font-semibold text-[#123B70]">{getActionLabel(detailLog.action)}</div>
                 </div>
                 <div>
-                  <div className="text-[11px] text-[#748399] mb-0.5">معرف الكيان</div>
-                  <div className="font-mono text-[#172B45] tabular-nums">{detailLog.targetEntityId}</div>
+                  <div className="text-[11px] text-[#748399] mb-0.5">الوقت</div>
+                  <div className="font-semibold text-[#172B45] tabular-nums">{formatTimestamp(detailLog.timestamp)}</div>
+                </div>
+                <div>
+                  <div className="text-[11px] text-[#748399] mb-0.5">المنفذ</div>
+                  <div className="font-semibold text-[#172B45]">{detailLog.performedByName}</div>
+                </div>
+                <div>
+                  <div className="text-[11px] text-[#748399] mb-0.5">الدور</div>
+                  <StatusIndicator
+                    label={detailLog.performedByRole}
+                    tone={
+                      detailLog.performedByRole === 'مدير الصندوق'
+                        ? 'info'
+                        : detailLog.performedByRole === 'رئيس المجموعة'
+                          ? 'warning'
+                          : 'success'
+                    }
+                  />
                 </div>
               </div>
-            )}
 
-            <div>
-              <div className="text-xs font-bold text-[#172B45] mb-2">التفاصيل الكاملة</div>
-              <pre className="p-4 rounded-xl bg-slate-50 border border-slate-200 text-[10px] overflow-x-auto max-h-64 text-left">
-                {JSON.stringify(detailLog.details, null, 2)}
-              </pre>
+              {detailLog.targetEntityType && (
+                <div className="grid grid-cols-2 gap-4 p-4 rounded-xl bg-[#F8FAFC] border border-slate-200/80">
+                  <div>
+                    <div className="text-[11px] text-[#748399] mb-0.5">نوع الكيان المتأثر</div>
+                    <div className="font-semibold text-[#172B45]">{detailLog.targetEntityType}</div>
+                  </div>
+                  <div>
+                    <div className="text-[11px] text-[#748399] mb-0.5">معرف الكيان</div>
+                    <div className="font-mono text-[#172B45] tabular-nums">{detailLog.targetEntityId}</div>
+                  </div>
+                </div>
+              )}
+
+              <div>
+                <div className="text-xs font-bold text-[#172B45] mb-2">التفاصيل الكاملة</div>
+                <pre className="p-4 rounded-xl bg-slate-50 border border-slate-200 text-[10px] overflow-x-auto max-h-64 text-left">
+                  {JSON.stringify(detailLog.details, null, 2)}
+                </pre>
+              </div>
+            </div>
+
+            <div className="px-5 py-4 border-t border-slate-200 flex justify-end">
+              <button
+                type="button"
+                onClick={() => setDetailLog(null)}
+                className="h-10 px-5 rounded-xl bg-[#2878C8] text-white text-xs font-bold cursor-pointer"
+              >
+                إغلاق
+              </button>
             </div>
           </div>
-
-          <div className="px-5 py-4 border-t border-slate-200 flex justify-end">
-            <button
-              type="button"
-              onClick={() => setDetailLog(null)}
-              className="h-10 px-5 rounded-xl bg-[#2878C8] text-white text-xs font-bold cursor-pointer"
-            >
-              إغلاق
-            </button>
-          </div>
         </div>
-      </div>
+      )}
     </div>
   );
 }

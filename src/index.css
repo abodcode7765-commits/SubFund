@@ -10,7 +10,8 @@
     --color-ice: #EAF3FC;
     --color-canvas: #F5F7FA;
     --color-text: #172B45;
-    --color-muted: #748399;
+    --color-muted: #4A5568; /* Darker for better contrast on light backgrounds */
+    --color-muted-light: #718096; /* For less important text on white */
     --color-success: #16A36A;
     --color-warning: #E99A35;
     --color-danger: #DC5555;
@@ -25,6 +26,54 @@
   h1, h2, h3, h4, .font-display {
     font-family: var(--font-display);
   }
+}
+
+/* Global contrast fixes */
+.text-muted {
+  color: #4A5568 !important;
+}
+
+.text-muted-light {
+  color: #718096 !important;
+}
+
+/* Ensure all placeholder text has sufficient contrast */
+input::placeholder,
+textarea::placeholder,
+select::placeholder {
+  color: #9CA3AF !important;
+  opacity: 1;
+}
+
+/* Better contrast for disabled inputs */
+input:disabled,
+select:disabled,
+textarea:disabled {
+  background-color: #F3F4F6 !important;
+  color: #4B5563 !important;
+  border-color: #D1D5DB !important;
+}
+
+/* Better focus states */
+input:focus,
+select:focus,
+textarea:focus {
+  outline: none !important;
+  border-color: #2878C8 !important;
+  box-shadow: 0 0 0 3px rgba(40, 120, 200, 0.15) !important;
+}
+
+/* Ensure select dropdowns have good contrast on mobile */
+select {
+  background-color: #F8FAFC !important;
+  color: #172B45 !important;
+}
+
+/* Select options contrast */
+option {
+  background-color: white !important;
+  color: #172B45 !important;
+  padding: 8px 12px !important;
 }
 
 .tabular-nums {
@@ -165,4 +214,50 @@ input, textarea, [contenteditable="true"] {
 
 .animate-pulse {
   animation: pulse 1.5s ease-in-out infinite;
+}
+
+/* Loading Overlay Animations */
+@keyframes spin {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+
+@keyframes spin-reverse {
+  from { transform: rotate(360deg); }
+  to { transform: rotate(0deg); }
+}
+
+@keyframes fade-in-scale {
+  from { opacity: 0; transform: scale(0.92); }
+  to { opacity: 1; transform: scale(1); }
+}
+
+@keyframes fade-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@keyframes slide-up {
+  from { opacity: 0; transform: translateY(16px) scale(0.98); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+.animate-spin {
+  animation: spin 1s linear infinite;
+}
+
+.animate-spin-reverse {
+  animation: spin-reverse 1s linear infinite;
+}
+
+.animate-fade-in-scale {
+  animation: fade-in-scale 0.2s ease-out forwards;
+}
+
+.animate-fade-in {
+  animation: fade-in 0.2s ease-out forwards;
+}
+
+.animate-slide-up {
+  animation: slide-up 0.25s ease-out forwards;
 }

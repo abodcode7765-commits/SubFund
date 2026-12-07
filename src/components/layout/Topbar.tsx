@@ -11,7 +11,7 @@ import {
   Calendar,
   X,
 } from 'lucide-react';
-import { Member, PageId, PaymentRecord, SystemUser } from '../../types';
+import { Member, PageId, PaymentRecord, SystemUser, MarriageAid } from '../../types';
 import { NAV_ITEMS } from './Sidebar';
 import { formatCurrency, getTodayArabicDate } from '../../utils/formatters';
 import { NotificationCenter } from '../ui/SharedUI';
@@ -52,12 +52,12 @@ export function Topbar({
 
   const loadUnreadCount = useCallback(async () => {
     try {
-      const count = await firestoreService.getUnreadNotificationCount(currentUser.uid);
+      const count = await firestoreService.getUnreadNotificationCount(currentUser.id);
       setUnreadCount(count);
     } catch (error) {
       console.error('Error loading unread count:', error);
     }
-  }, [currentUser.uid]);
+  }, [currentUser.id]);
 
   useEffect(() => {
     loadUnreadCount();

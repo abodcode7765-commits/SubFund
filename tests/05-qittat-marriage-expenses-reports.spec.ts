@@ -2,16 +2,8 @@ import { test, expect } from '@playwright/test';
 
 test.describe('Qittat Page', () => {
   test.beforeEach(async ({ page }) => {
-    await page.goto('/login');
-    await page.waitForLoadState('networkidle');
-    await page.locator('#login-username').fill('m.mohsen');
-    await page.locator('#login-password').fill('password123');
-    await page.locator('button[type="submit"]').click();
-    await page.waitForURL('**/dashboard', { timeout: 30000 });
-    await page.waitForLoadState('networkidle');
-    await page.waitForTimeout(2000);
     await page.goto('/qittat');
-    await page.waitForLoadState('networkidle');
+    await page.waitForLoadState('domcontentloaded');
     await page.waitForTimeout(2000);
   });
 
@@ -66,16 +58,8 @@ test.describe('Qittat Page', () => {
 
 test.describe('Marriage Aid Page', () => {
   test.beforeEach(async ({ page }) => {
-    await page.goto('/login');
-    await page.waitForLoadState('networkidle');
-    await page.locator('#login-username').fill('m.mohsen');
-    await page.locator('#login-password').fill('password123');
-    await page.locator('button[type="submit"]').click();
-    await page.waitForURL('**/dashboard', { timeout: 30000 });
-    await page.waitForLoadState('networkidle');
-    await page.waitForTimeout(2000);
     await page.goto('/marriage-aid');
-    await page.waitForLoadState('networkidle');
+    await page.waitForLoadState('domcontentloaded');
     await page.waitForTimeout(2000);
   });
 
@@ -130,16 +114,8 @@ test.describe('Marriage Aid Page', () => {
 
 test.describe('Expenses Page', () => {
   test.beforeEach(async ({ page }) => {
-    await page.goto('/login');
-    await page.waitForLoadState('networkidle');
-    await page.locator('#login-username').fill('m.mohsen');
-    await page.locator('#login-password').fill('password123');
-    await page.locator('button[type="submit"]').click();
-    await page.waitForURL('**/dashboard', { timeout: 30000 });
-    await page.waitForLoadState('networkidle');
-    await page.waitForTimeout(2000);
     await page.goto('/expenses');
-    await page.waitForLoadState('networkidle');
+    await page.waitForLoadState('domcontentloaded');
     await page.waitForTimeout(2000);
   });
 
@@ -200,16 +176,8 @@ test.describe('Expenses Page', () => {
 
 test.describe('Reports Page', () => {
   test.beforeEach(async ({ page }) => {
-    await page.goto('/login');
-    await page.waitForLoadState('networkidle');
-    await page.locator('#login-username').fill('m.mohsen');
-    await page.locator('#login-password').fill('password123');
-    await page.locator('button[type="submit"]').click();
-    await page.waitForURL('**/dashboard', { timeout: 30000 });
-    await page.waitForLoadState('networkidle');
-    await page.waitForTimeout(2000);
     await page.goto('/reports');
-    await page.waitForLoadState('networkidle');
+    await page.waitForLoadState('domcontentloaded');
     await page.waitForTimeout(2000);
   });
 

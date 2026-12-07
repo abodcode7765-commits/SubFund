@@ -63,7 +63,7 @@ export function OfflineBanner() {
           <Wifi className="w-5 h-5 text-white/80" aria-hidden="true" />
         </div>
       </div>
-      <style jsx>{`
+      <style>{`
         @keyframes slide-down {
           from { transform: translateY(-100%); opacity: 0; }
           to { transform: translateY(0); opacity: 1; }

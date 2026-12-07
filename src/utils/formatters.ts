@@ -1,5 +1,6 @@
 import {
   Expense,
+  Member,
   MemberYearSubscription,
   MonthCellStatus,
   PaymentRecord,
@@ -48,7 +49,7 @@ export function createDefaultSubscription(
   return {
     memberId,
     year,
-    foundingStatus: 'overdue',
+    foundingStatus: future ? 'upcoming' : 'overdue',
     foundingPaidAmount: 0,
     months: Array(12).fill(future ? 'upcoming' : 'overdue') as MonthCellStatus[],
     monthPaidAmounts: Array(12).fill(0),
@@ -123,6 +124,27 @@ export function getTodayArabicDate(): string {
   const days = ['الأحد', 'الإثنين', 'الثلاثاء', 'الأربعاء', 'الخميس', 'الجمعة', 'السبت'];
   const now = new Date();
   return `${days[now.getDay()]}، ${now.getDate()} ${ARABIC_MONTHS[now.getMonth()]} ${now.getFullYear()} م`;
+}
+
+// Age utilities for fund eligibility (15+ years)
+export function getAge(birthDate: string): number {
+  if (!birthDate) return 0;
+  const today = new Date();
+  const birth = new Date(birthDate);
+  let age = today.getFullYear() - birth.getFullYear();
+  const monthDiff = today.getMonth() - birth.getMonth();
+  if (monthDiff < 0 || (monthDiff === 0 && today.getDate() < birth.getDate())) {
+    age--;
+  }
+  return age;
+}
+
+export function isEligibleForFund(birthDate: string): boolean {
+  return getAge(birthDate) >= 15;
+}
+
+export function getEligibleMembers(members: Member[]): Member[] {
+  return members.filter(m => isEligibleForFund(m.birthDate));
 }
 
 export function getMonthPaidAmounts(
@@ -511,5 +533,61 @@ export function buildMonthlyFinancialSeries(
       revenue: fromHalalas(revH),
       expenses: fromHalalas(expH),
     };
+  });
+}
+
+/**
+ * Builds collection performance data for the CollectionPerformanceChart.
+ * Returns month-by-month collection rate (collected / due * 100).
+ */
+export function buildCollectionPerformanceSeries(
+  members: Member[],
+  payments: PaymentRecord[],
+  subscriptions: MemberYearSubscription[],
+  yearConfigs: YearConfig[],
+  year: number
+): { month: string; due: number; collected: number; rate: number }[] {
+  const config = yearConfigs.find((y) => y.year === year);
+  if (!config) return ARABIC_MONTHS.map(month => ({ month, due: 0, collected: 0, rate: 0 }));
+
+  // Get all active members for this scope
+  const activeMembers = members.filter(m => m.memberStatus === 'نشط');
+  const memberIds = new Set(activeMembers.map(m => m.id));
+
+  // Get payments for this year, scoped to active members
+  const yearPayments = payments.filter(p => {
+    if (p.year !== year && !p.date.startsWith(`${year}-`)) return false;
+    return memberIds.has(p.memberId);
+  });
+
+  // For each month, calculate total due vs collected
+  return ARABIC_MONTHS.map((month, idx) => {
+    const monthIdx = idx; // 0-11
+    
+    // Calculate total due for this month across all active members
+    let totalDueH = 0;
+    activeMembers.forEach(member => {
+      const sub = subscriptions.find(s => s.memberId === member.id && s.year === year);
+      if (sub && sub.months[monthIdx]) {
+        const status = sub.months[monthIdx];
+        // Only count months that are not 'upcoming' (future year)
+        if (status !== 'upcoming') {
+          totalDueH += toHalalas(config.monthlyFee);
+        }
+      }
+    });
+
+    // Calculate collected for this month (filter payments by month)
+    const monthStr = String(idx + 1).padStart(2, '0');
+    const yearMonthPrefix = `${year}-${monthStr}`;
+    const collectedH = yearPayments
+      .filter(p => p.date.startsWith(yearMonthPrefix))
+      .reduce((acc, p) => acc + toHalalas(p.amount), 0);
+
+    const due = fromHalalas(totalDueH);
+    const collected = fromHalalas(collectedH);
+    const rate = due > 0 ? Math.round((collected / due) * 100) : 0;
+
+    return { month: ARABIC_MONTHS[idx], due, collected, rate: Math.min(rate, 100) };
   });
 }

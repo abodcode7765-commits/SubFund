@@ -16,7 +16,7 @@ import {
   PageId,
 } from '../types';
 import { firestoreService } from './firestore';
-import { compress, decompress, strToU8, strFromU8 } from 'fflate';
+import { compressSync, decompressSync, strToU8, strFromU8 } from 'fflate';
 import { writeBatch, doc, deleteDoc, getDoc, setDoc, updateDoc, serverTimestamp, Timestamp } from 'firebase/firestore';
 import { db } from '../config/firebase';
 
@@ -37,6 +37,7 @@ export const BACKUP_COLLECTIONS = [
   'expenses',
   'audit_logs',
   'counters',
+  'custom_permissions',
 ] as const;
 
 export type BackupCollection = typeof BACKUP_COLLECTIONS[number];
@@ -123,7 +124,7 @@ async function deriveKey(password: string, salt: Uint8Array): Promise<CryptoKey>
   return crypto.subtle.deriveKey(
     {
       name: 'PBKDF2',
-      salt,
+      salt: salt.buffer.slice(salt.byteOffset, salt.byteOffset + salt.byteLength) as ArrayBuffer,
       iterations: 100000,
       hash: 'SHA-256',
     },
@@ -321,7 +322,7 @@ export async function createEncryptedBackupFile(
   };
 
   const jsonString = JSON.stringify(fullBackup);
-  const compressed = compress(strToU8(jsonString));
+  const compressed = compressSync(strToU8(jsonString));
   const encrypted = await encryptBackup(strFromU8(compressed), password);
 
   const finalBackup = {
@@ -346,7 +347,7 @@ export async function verifyAndDecryptBackup(
   const encrypted: EncryptedBackup = JSON.parse(text);
 
   const decryptedString = await decryptBackup(encrypted, password);
-  const decompressed = decompress(strToU8(decryptedString));
+  const decompressed = decompressSync(strToU8(decryptedString));
   const parsed = JSON.parse(strFromU8(decompressed));
 
   const manifest = parsed.manifest as BackupManifest;

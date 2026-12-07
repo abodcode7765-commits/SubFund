@@ -3,7 +3,14 @@ import { test, expect } from '@playwright/test';
 test.describe('Authentication Flow', () => {
   test.beforeEach(async ({ page }) => {
     await page.goto('/login');
-    await page.waitForLoadState('networkidle');
+    
+    // If already logged in (redirected to dashboard), log out first
+    if (page.url().includes('/dashboard')) {
+      await page.goto('/logout');
+      await page.waitForURL('/login');
+    }
+    
+    await page.waitForLoadState('domcontentloaded');
     await page.waitForTimeout(1000);
   });
 

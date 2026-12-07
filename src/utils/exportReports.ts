@@ -64,10 +64,24 @@ export function downloadReportExcel(options: {
   XLSX.writeFile(wb, options.filename.endsWith('.xlsx') ? options.filename : `${options.filename}.xlsx`);
 }
 
+// Enhanced PDF export with proper RTL support and theme matching
 export async function downloadReportPdfFromElement(
   element: HTMLElement,
-  filename: string
+  filename: string,
+  options?: {
+    title?: string;
+    subtitle?: string;
+    pageSize?: 'a4' | 'a3' | 'letter';
+    orientation?: 'portrait' | 'landscape';
+    margins?: { top: number; bottom: number; left: number; right: number };
+  }
 ): Promise<void> {
+  const title = options?.title || 'تقرير صندوق الإشراف - ذوي محسن';
+  const subtitle = options?.subtitle || '';
+  const pageSize = options?.pageSize || 'a4';
+  const orientation = options?.orientation || 'portrait';
+  const margins = options?.margins || { top: 15, bottom: 15, left: 15, right: 15 };
+
   // Ensure the element has proper RTL styles for capture
   const originalDir = element.dir;
   const originalStyle = element.style.cssText;
@@ -81,32 +95,85 @@ export async function downloadReportPdfFromElement(
       backgroundColor: '#ffffff',
       logging: false,
       windowWidth: Math.max(element.scrollWidth, 960),
+      foreignObjectRendering: true, // Better for RTL and complex CSS
     });
 
-    const imgData = canvas.toDataURL('image/png');
+    const imgData = canvas.toDataURL('image/png', 1.0);
     const pdf = new jsPDF({
-      orientation: 'portrait',
+      orientation,
       unit: 'mm',
-      format: 'a4',
+      format: pageSize,
     });
+
+    // Add custom fonts for Arabic if needed (using built-in helvetica for now)
+    pdf.setFont('helvetica');
+
+    // Theme colors
+    const primaryColor = [40, 120, 200]; // #2878C8
+    const textColor = [23, 43, 69]; // #172B45
+    const mutedColor = [74, 85, 104]; // #4A5568
 
     const pageWidth = pdf.internal.pageSize.getWidth();
     const pageHeight = pdf.internal.pageSize.getHeight();
-    const margin = 10;
-    const contentWidth = pageWidth - margin * 2;
-    const contentHeight = (canvas.height * contentWidth) / canvas.width;
+    const margin = 15;
+    const contentWidth = pageWidth - margins.left - margins.right;
 
-    let heightLeft = contentHeight;
-    let position = margin;
+    // Helper to add header/footer
+    const addHeaderFooter = (pageNum: number, totalPages: number) => {
+      // Header
+      pdf.setFillColor(234, 243, 252); // #EAF3FC
+      pdf.rect(0, 0, pageWidth, 20, 'F');
+      
+      pdf.setTextColor(primaryColor[0], primaryColor[1], primaryColor[2]);
+      pdf.setFontSize(14);
+      pdf.setFont('helvetica', 'bold');
+      pdf.text('صندوق الإشراف - ذوي محسن', margins.left, 13);
+      
+      pdf.setFontSize(9);
+      pdf.setFont('helvetica', 'normal');
+      pdf.setTextColor(mutedColor[0], mutedColor[1], mutedColor[2]);
+      const today = new Date().toLocaleDateString('ar-SA');
+      pdf.text(today, pageWidth - margins.right - 30, 13);
 
-    pdf.addImage(imgData, 'PNG', margin, position, contentWidth, contentHeight, undefined, 'FAST');
-    heightLeft -= pageHeight - margin * 2;
+      // Footer
+      pdf.setDrawColor(primaryColor[0], primaryColor[1], primaryColor[2]);
+      pdf.setLineWidth(0.3);
+      pdf.line(margins.left, pageHeight - 10, pageWidth - margins.right, pageHeight - 10);
+      
+      pdf.setFontSize(8);
+      pdf.setTextColor(mutedColor[0], mutedColor[1], mutedColor[2]);
+      pdf.setFont('helvetica', 'normal');
+      pdf.text(
+        `صفحة ${pageNum} من ${totalPages}`,
+        pageWidth / 2,
+        pageHeight - 5,
+        { align: 'center' }
+      );
+    };
+
+    // First, calculate total pages by doing a dry run
+    const imgWidth = contentWidth;
+    const imgHeight = (canvas.height * imgWidth) / canvas.width;
+    const availableHeight = pageHeight - margins.top - margins.bottom;
+    const totalPages = Math.ceil(imgHeight / availableHeight);
+
+    // Now render pages
+    let heightLeft = imgHeight;
+    let position = margins.top;
+    let pageNum = 1;
+
+    // First page
+    addHeaderFooter(pageNum, totalPages);
+    pdf.addImage(imgData, 'PNG', margins.left, position, imgWidth, imgHeight, undefined, 'FAST');
+    heightLeft -= availableHeight;
 
     while (heightLeft > 0) {
-      position = heightLeft - contentHeight + margin;
+      pageNum++;
       pdf.addPage();
-      pdf.addImage(imgData, 'PNG', margin, position, contentWidth, contentHeight, undefined, 'FAST');
-      heightLeft -= pageHeight - margin * 2;
+      position = margins.top - (imgHeight - heightLeft);
+      addHeaderFooter(pageNum, totalPages);
+      pdf.addImage(imgData, 'PNG', margins.left, position, imgWidth, imgHeight, undefined, 'FAST');
+      heightLeft -= availableHeight;
     }
 
     pdf.save(filename.endsWith('.pdf') ? filename : `${filename}.pdf`);

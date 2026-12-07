@@ -1,0 +1,1145 @@
+﻿import React, { useState } from 'react';
+import {
+  Search,
+  Plus,
+  Eye,
+  Pencil,
+  Archive,
+  RotateCcw,
+  ArrowRight,
+  Users,
+  CreditCard,
+  Calendar,
+  Layers,
+  CheckCircle2,
+  AlertCircle,
+  ShieldAlert,
+  Sparkles,
+} from 'lucide-react';
+import {
+  Group,
+  MarriageAid,
+  Member,
+  MemberStatus,
+  MemberYearSubscription,
+  PaymentRecord,
+  Qitta,
+  SubscriptionStatus,
+  SystemUser,
+  YearConfig,
+} from '../types';
+import {
+  ConfirmModal,
+  EmptyState,
+  Modal,
+  PageHeader,
+  StatCard,
+  StatusIndicator,
+} from '../components/ui/SharedUI';
+import {
+  addCurrency,
+  computeMemberYearTotals,
+  formatCurrency,
+  getTodayIsoDate,
+  isFutureScheduledYear,
+  isSubscriptionRowOverdue,
+  toHalalas,
+} from '../utils/formatters';
+import { ARABIC_MONTHS } from '../data/mockData';
+
+function getStatusTone(status: SubscriptionStatus) {
+  if (status === 'Ù…Ø³Ø¯Ø¯') return 'success';
+  if (status === 'Ù…ØªØ£Ø®Ø±') return 'danger';
+  return 'warning';
+}
+
+export function MembersPage({
+  members,
+  groups,
+  subscriptions,
+  yearConfigs,
+  payments,
+  qittat,
+  marriageAids,
+  currentUser,
+  selectedMemberId,
+  onSelectMember,
+  onAddMember,
+  onUpdateMember,
+  onToggleArchiveMember,
+}: {
+  members: Member[];
+  groups: Group[];
+  subscriptions: MemberYearSubscription[];
+  yearConfigs: YearConfig[];
+  payments: PaymentRecord[];
+  qittat: Qitta[];
+  marriageAids: MarriageAid[];
+  currentUser: SystemUser;
+  selectedMemberId: string | null;
+  onSelectMember: (id: string | null) => void;
+  onAddMember: (data: {
+    name: string;
+    nationalId: string;
+    birthDate: string;
+    groupId: string;
+  }) => { ok: boolean; error?: string };
+  onUpdateMember: (member: Member) => { ok: boolean; error?: string };
+  onToggleArchiveMember: (id: string) => void;
+}) {
+  const isGroupLeader = currentUser.role === 'Ø±Ø¦ÙŠØ³ Ø§Ù„Ù…Ø¬Ù…ÙˆØ¹Ø©';
+  const canEdit = currentUser.role === 'Ù…Ø¯ÙŠØ± Ø§Ù„ØµÙ†Ø¯ÙˆÙ‚';
+
+  const scopedMembers =
+    isGroupLeader && currentUser.groupId
+      ? members.filter((m) => m.groupId === currentUser.groupId)
+      : members;
+
+  const [search, setSearch] = useState('');
+  const [groupFilter, setGroupFilter] = useState('all');
+  const [statusFilter, setStatusFilter] = useState('all');
+  const [sortMode, setSortMode] = useState<'serial' | 'recent'>('recent');
+
+  const [modalOpen, setModalOpen] = useState(false);
+  const [editingMember, setEditingMember] = useState<Member | null>(null);
+  const [archiveTarget, setArchiveTarget] = useState<Member | null>(null);
+
+  const [formName, setFormName] = useState('');
+  const [formNationalId, setFormNationalId] = useState('');
+  const [formBirthDate, setFormBirthDate] = useState('');
+  const [formGroupId, setFormGroupId] = useState(groups[0]?.id ?? '');
+  const [formMemberStatus, setFormMemberStatus] = useState<MemberStatus>('Ù†Ø´Ø·');
+  const [formError, setFormError] = useState('');
+
+  const openAddModal = () => {
+    setEditingMember(null);
+    setFormName('');
+    setFormNationalId('');
+    setFormBirthDate('1995-01-01');
+    setFormGroupId(groups[0]?.id ?? '');
+    setFormMemberStatus('Ù†Ø´Ø·');
+    setFormError('');
+    setModalOpen(true);
+  };
+
+  const openEditModal = (m: Member) => {
+    setEditingMember(m);
+    setFormName(m.name);
+    setFormNationalId(m.nationalId);
+    setFormBirthDate(m.birthDate);
+    setFormGroupId(m.groupId);
+    setFormMemberStatus(m.memberStatus);
+    setFormError('');
+    setModalOpen(true);
+  };
+
+  const handleSave = (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleanName = formName.trim();
+    const cleanNationalId = formNationalId.trim();
+
+    if (!cleanName) {
+      setFormError('ÙŠØ±Ø¬Ù‰ Ø¥Ø¯Ø®Ø§Ù„ Ø§Ù„Ø§Ø³Ù… Ø§Ù„ÙƒØ§Ù…Ù„ Ù„Ù„Ø¹Ø¶Ùˆ.');
+      return;
+    }
+    if (!cleanNationalId) {
+      setFormError('ÙŠØ±Ø¬Ù‰ Ø¥Ø¯Ø®Ø§Ù„ Ø±Ù‚Ù… Ø§Ù„Ù‡ÙˆÙŠØ©.');
+      return;
+    }
+    if (!formBirthDate) {
+      setFormError('ÙŠØ±Ø¬Ù‰ ØªØ­Ø¯ÙŠØ¯ ØªØ§Ø±ÙŠØ® Ø§Ù„Ù…ÙŠÙ„Ø§Ø¯.');
+      return;
+    }
+    if (formBirthDate > getTodayIsoDate()) {
+      setFormError('ØªØ§Ø±ÙŠØ® Ø§Ù„Ù…ÙŠÙ„Ø§Ø¯ Ù„Ø§ ÙŠÙ…ÙƒÙ† Ø£Ù† ÙŠÙƒÙˆÙ† ÙÙŠ Ø§Ù„Ù…Ø³ØªÙ‚Ø¨Ù„.');
+      return;
+    }
+    if (!formGroupId) {
+      setFormError('ÙŠØ±Ø¬Ù‰ Ø§Ø®ØªÙŠØ§Ø± Ø§Ù„Ù…Ø¬Ù…ÙˆØ¹Ø©.');
+      return;
+    }
+
+    const grp = groups.find((g) => g.id === formGroupId);
+    if (editingMember) {
+      const res = onUpdateMember({
+        ...editingMember,
+        name: cleanName,
+        nationalId: cleanNationalId,
+        birthDate: formBirthDate,
+        groupId: formGroupId,
+        groupName: grp?.name ?? editingMember.groupName,
+        memberStatus: formMemberStatus,
+      });
+      if (!res.ok) {
+        setFormError(res.error ?? 'ØªØ¹Ø°Ø± Ø­ÙØ¸ Ø§Ù„ØªØ¹Ø¯ÙŠÙ„Ø§Øª.');
+        return;
+      }
+    } else {
+      const res = onAddMember({
+        name: cleanName,
+        nationalId: cleanNationalId,
+        birthDate: formBirthDate,
+        groupId: formGroupId,
+      });
+      if (!res.ok) {
+        setFormError(res.error ?? 'ØªØ¹Ø°Ø± Ø¥Ø¶Ø§ÙØ© Ø§Ù„Ø¹Ø¶Ùˆ.');
+        return;
+      }
+    }
+    setModalOpen(false);
+  };
+
+  const selectedMember = selectedMemberId
+    ? scopedMembers.find((m) => m.id === selectedMemberId) ?? null
+    : null;
+
+  if (selectedMember) {
+    return (
+      <MemberDetailsView
+        member={selectedMember}
+        subscriptions={subscriptions}
+        yearConfigs={yearConfigs}
+        payments={payments}
+        qittat={qittat}
+        marriageAids={marriageAids}
+        canEdit={canEdit}
+        onBack={() => onSelectMember(null)}
+        onEdit={() => openEditModal(selectedMember)}
+      />
+    );
+  }
+
+  const filtered = scopedMembers
+    .filter((m) => {
+      const q = search.trim();
+      const matchesSearch =
+        !q || m.name.includes(q) || m.nationalId.includes(q) || m.groupName.includes(q);
+      const matchesGroup = groupFilter === 'all' || m.groupId === groupFilter;
+      const matchesStatus =
+        statusFilter === 'all'
+          ? true
+          : statusFilter === 'Ù…ÙˆÙ‚ÙˆÙ'
+            ? m.memberStatus === 'Ù…ÙˆÙ‚ÙˆÙ'
+            : statusFilter === 'Ù†Ø´Ø·'
+              ? m.memberStatus === 'Ù†Ø´Ø·'
+              : m.subscriptionStatus === statusFilter;
+      return matchesSearch && matchesGroup && matchesStatus;
+    })
+    .sort((a, b) => {
+      if (sortMode === 'recent') {
+        const cmp = b.joinDate.localeCompare(a.joinDate);
+        return cmp !== 0 ? cmp : b.serial - a.serial;
+      }
+      return a.serial - b.serial;
+    });
+
+  const recentIds = new Set(
+    [...scopedMembers]
+      .sort((a, b) => {
+        const cmp = b.joinDate.localeCompare(a.joinDate);
+        return cmp !== 0 ? cmp : b.serial - a.serial;
+      })
+      .slice(0, 3)
+      .map((m) => m.id)
+  );
+
+  return (
+    <div className="space-y-5">
+      <PageHeader
+        title="Ø¥Ø¯Ø§Ø±Ø© Ø§Ù„Ø£Ø¹Ø¶Ø§Ø¡"
+        description={
+          isGroupLeader
+            ? `Ø¹Ø±Ø¶ Ø£Ø¹Ø¶Ø§Ø¡ ${currentUser.groupName} ÙˆØ­Ø³Ø§Ø¨Ø§ØªÙ‡Ù… ÙˆØ§Ø´ØªØ±Ø§ÙƒØ§ØªÙ‡Ù… (ØµÙ„Ø§Ø­ÙŠØ© Ø¹Ø±Ø¶ ÙÙ‚Ø·).`
+            : 'Ø¹Ø±Ø¶ ÙˆÙ…ØªØ§Ø¨Ø¹Ø© Ø¨ÙŠØ§Ù†Ø§Øª Ø£Ø¹Ø¶Ø§Ø¡ ØµÙ†Ø¯ÙˆÙ‚ Ø§Ù„Ø¥Ø´Ø±Ø§Ù ÙˆØ­Ø§Ù„Ø§Øª Ø§Ø´ØªØ±Ø§ÙƒØ§ØªÙ‡Ù… Ø­Ø³Ø¨ Ø§Ù„Ù…Ø¬Ù…ÙˆØ¹Ø§Øª.'
+        }
+        action={
+            canEdit ? (
+              <div className="flex items-center justify-center w-full sm:w-auto">
+                <button
+                  type="button"
+                  onClick={openAddModal}
+                  className="w-full sm:w-auto h-10 inline-flex items-center justify-center gap-2 px-4 rounded-xl bg-[#2878C8] hover:bg-[#123B70] text-white text-sm font-semibold transition-colors cursor-pointer"
+                  data-testid="add-member-btn"
+                >
+                  <Plus className="w-4 h-4" />
+                  <span>Ø¥Ø¶Ø§ÙØ© Ø¹Ø¶Ùˆ Ø¬Ø¯ÙŠØ¯</span>
+                </button>
+              </div>
+            ) : undefined
+          }
+      />
+
+      {isGroupLeader && (
+        <div className="bg-[#EAF3FC] border border-[#4A90D9]/35 rounded-xl px-4 py-3 flex items-center gap-2.5 text-xs text-[#123B70]">
+          <ShieldAlert className="w-4 h-4 text-[#2878C8] shrink-0" />
+          <span>
+            Ø£Ù†Øª ØªØªØµÙØ­ Ø¨ØµÙ„Ø§Ø­ÙŠØ© <strong>Ø±Ø¦ÙŠØ³ Ø§Ù„Ù…Ø¬Ù…ÙˆØ¹Ø© ({currentUser.groupName})</strong>: ÙŠÙ…ÙƒÙ†Ùƒ
+            Ø§Ø³ØªØ¹Ø±Ø§Ø¶ Ø¨ÙŠØ§Ù†Ø§Øª ÙˆØ§Ø´ØªØ±Ø§ÙƒØ§Øª Ø£Ø¹Ø¶Ø§Ø¡ Ù…Ø¬Ù…ÙˆØ¹ØªÙƒ ÙÙ‚Ø· Ø¯ÙˆÙ† ØµÙ„Ø§Ø­ÙŠØ© Ø§Ù„ØªØ¹Ø¯ÙŠÙ„ Ø£Ùˆ ØªØ³Ø¬ÙŠÙ„ Ø§Ù„Ù…Ø¯ÙÙˆØ¹Ø§Øª.
+          </span>
+        </div>
+      )}
+
+      {/* Filter & Search Bar */}
+      <div className="bg-white rounded-xl border border-slate-200/80 p-4 shadow-[0_1px_3px_rgba(18,59,112,0.04)]">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 gap-3">
+          <div className={`${isGroupLeader ? 'lg:col-span-6' : 'lg:col-span-4'} relative`}>
+            <Search className="w-4 h-4 text-[#748399] absolute right-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <input
+              type="text"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="Ø§Ø¨Ø­Ø« Ø¨Ø§Ù„Ø§Ø³Ù…ØŒ Ø±Ù‚Ù… Ø§Ù„Ù‡ÙˆÙŠØ©ØŒ Ø£Ùˆ Ø§Ù„Ù…Ø¬Ù…ÙˆØ¹Ø©..."
+              className="w-full h-11 pr-10 pl-4 rounded-xl border border-slate-200 bg-[#F8FAFC] text-sm text-[#172B45] focus:bg-white focus:outline-none focus:border-[#2878C8]"
+            />
+          </div>
+
+          {!isGroupLeader && (
+            <div className="lg:col-span-3">
+              <select
+                value={groupFilter}
+                onChange={(e) => setGroupFilter(e.target.value)}
+                className="w-full h-11 px-3.5 rounded-xl border border-slate-200 bg-[#F8FAFC] text-sm text-[#172B45] focus:bg-white focus:outline-none focus:border-[#2878C8]"
+              >
+                <option value="all">Ø¬Ù…ÙŠØ¹ Ø§Ù„Ù…Ø¬Ù…ÙˆØ¹Ø§Øª</option>
+                {groups.map((g) => (
+                  <option key={g.id} value={g.id}>
+                    {g.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
+
+          <div className={isGroupLeader ? 'lg:col-span-3' : 'lg:col-span-3'}>
+            <select
+              value={statusFilter}
+              onChange={(e) => setStatusFilter(e.target.value)}
+              className="w-full h-11 px-3.5 rounded-xl border border-slate-200 bg-[#F8FAFC] text-sm text-[#172B45] focus:bg-white focus:outline-none focus:border-[#2878C8]"
+            >
+              <option value="all">Ø¬Ù…ÙŠØ¹ Ø§Ù„Ø­Ø§Ù„Ø§Øª</option>
+              <option value="Ù…Ø³Ø¯Ø¯">Ù…Ø³Ø¯Ø¯</option>
+              <option value="Ù…Ø³Ø¯Ø¯ Ø¬Ø²Ø¦ÙŠØ§Ù‹">Ù…Ø³Ø¯Ø¯ Ø¬Ø²Ø¦ÙŠØ§Ù‹</option>
+              <option value="Ù…ØªØ£Ø®Ø±">Ù…ØªØ£Ø®Ø±</option>
+              <option value="Ù†Ø´Ø·">Ø§Ù„Ø£Ø¹Ø¶Ø§Ø¡ Ø§Ù„Ù†Ø´Ø·ÙˆÙ†</option>
+              <option value="Ù…ÙˆÙ‚ÙˆÙ">Ø§Ù„Ø£Ø¹Ø¶Ø§Ø¡ Ø§Ù„Ù…Ø¤Ø±Ø´ÙÙˆÙ†/Ø§Ù„Ù…ÙˆÙ‚ÙˆÙÙˆÙ†</option>
+            </select>
+          </div>
+
+          <div className={isGroupLeader ? 'lg:col-span-3' : 'lg:col-span-2'}>
+            <select
+              value={sortMode}
+              onChange={(e) => setSortMode(e.target.value as 'serial' | 'recent')}
+              className="w-full h-11 px-3.5 rounded-xl border border-slate-200 bg-[#F8FAFC] text-sm text-[#172B45] focus:bg-white focus:outline-none focus:border-[#2878C8]"
+              aria-label="ØªØ±ØªÙŠØ¨ Ø§Ù„Ø£Ø¹Ø¶Ø§Ø¡"
+            >
+              <option value="recent">Ø§Ù„Ø£Ø­Ø¯Ø« Ø¥Ø¶Ø§ÙØ©</option>
+              <option value="serial">Ø§Ù„ØªØ±ØªÙŠØ¨ Ø§Ù„ØªØ³Ù„Ø³Ù„ÙŠ</option>
+            </select>
+          </div>
+        </div>
+      </div>
+
+      {filtered.length === 0 ? (
+        <EmptyState
+          icon={Users}
+          title="Ù„Ø§ ÙŠÙˆØ¬Ø¯ Ø£Ø¹Ø¶Ø§Ø¡ Ù…Ø·Ø§Ø¨Ù‚ÙˆÙ† Ù„Ù„Ø¨Ø­Ø«"
+          description="Ø¬Ø±Ù‘Ø¨ ØªØºÙŠÙŠØ± ÙƒÙ„Ù…Ø§Øª Ø§Ù„Ø¨Ø­Ø« Ø£Ùˆ Ø¥Ø¹Ø§Ø¯Ø© ØªØ¹ÙŠÙŠÙ† ÙÙ„Ø§ØªØ± Ø§Ù„Ù…Ø¬Ù…ÙˆØ¹Ø© ÙˆØ§Ù„Ø­Ø§Ù„Ø©."
+          action={
+            <button
+              type="button"
+              onClick={() => {
+                setSearch('');
+                setGroupFilter('all');
+                setStatusFilter('all');
+              }}
+              className="h-10 px-4 rounded-xl bg-[#EAF3FC] text-[#2878C8] text-sm font-semibold hover:bg-[#d8ebfc] transition-colors cursor-pointer"
+            >
+              Ø¥Ø¹Ø§Ø¯Ø© ØªØ¹ÙŠÙŠÙ† Ø§Ù„ÙÙ„Ø§ØªØ±
+            </button>
+          }
+        />
+      ) : (
+        <>
+          {/* Desktop Table */}
+          <div className="hidden md:block bg-white rounded-xl border border-slate-200/80 shadow-[0_1px_3px_rgba(18,59,112,0.04)] overflow-hidden">
+            <div className="overflow-x-auto">
+              <table className="w-full text-right border-collapse" data-testid="members-table">
+                <thead>
+                  <tr className="bg-[#F8FAFC] border-b border-slate-200/80 text-xs font-bold text-[#748399]">
+                    <th className="py-3.5 px-4">Ø§Ù„Ø±Ù‚Ù…</th>
+                    <th className="py-3.5 px-4">Ø§Ø³Ù… Ø§Ù„Ø¹Ø¶Ùˆ</th>
+                    <th className="py-3.5 px-4">Ø±Ù‚Ù… Ø§Ù„Ù‡ÙˆÙŠØ©</th>
+                    <th className="py-3.5 px-4">ØªØ§Ø±ÙŠØ® Ø§Ù„Ù…ÙŠÙ„Ø§Ø¯</th>
+                    <th className="py-3.5 px-4">Ø§Ù„Ù…Ø¬Ù…ÙˆØ¹Ø©</th>
+                    <th className="py-3.5 px-4">ØªØ§Ø±ÙŠØ® Ø§Ù„Ø¥Ø¶Ø§ÙØ©</th>
+                    <th className="py-3.5 px-4">Ø­Ø§Ù„Ø© Ø§Ù„Ø§Ø´ØªØ±Ø§Ùƒ</th>
+                    <th className="py-3.5 px-4 text-center">Ø§Ù„Ø¥Ø¬Ø±Ø§Ø¡Ø§Øª</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 text-sm">
+                  {filtered.map((member) => (
+                    <tr
+                      key={member.id}
+                      className={`hover:bg-[#F8FAFC] transition-colors ${
+                        member.memberStatus === 'Ù…ÙˆÙ‚ÙˆÙ' ? 'bg-slate-50/70 opacity-80' : ''
+                      }`}
+                    >
+                      <td className="py-3.5 px-4 text-xs font-semibold text-[#748399] tabular-nums">
+                        #{member.serial}
+                      </td>
+                      <td className="py-3.5 px-4 whitespace-nowrap">
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => onSelectMember(member.id)}
+                            className="font-bold text-[#123B70] hover:text-[#2878C8] hover:underline cursor-pointer"
+                          >
+                            {member.name}
+                          </button>
+                          {recentIds.has(member.id) && sortMode === 'recent' && (
+                            <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[#EAF3FC] text-[#2878C8] text-[10px] font-bold">
+                              <Sparkles className="w-2.5 h-2.5" />
+                              Ø­Ø¯ÙŠØ«
+                            </span>
+                          )}
+                          {member.memberStatus === 'Ù…ÙˆÙ‚ÙˆÙ' && (
+                            <span className="px-1.5 py-0.5 rounded bg-slate-200 text-[#748399] text-[10px] font-bold">
+                              Ù…ÙˆÙ‚ÙˆÙ
+                            </span>
+                          )}
+                        </div>
+                      </td>
+                      <td className="py-3.5 px-4 text-xs text-[#172B45] tabular-nums whitespace-nowrap">
+                        {member.nationalId}
+                      </td>
+                      <td className="py-3.5 px-4 text-xs text-[#748399] tabular-nums whitespace-nowrap">
+                        {member.birthDate}
+                      </td>
+                      <td className="py-3.5 px-4 text-xs font-medium text-[#172B45] whitespace-nowrap">
+                        {member.groupName}
+                      </td>
+                      <td className="py-3.5 px-4 text-xs text-[#748399] tabular-nums whitespace-nowrap">
+                        {member.joinDate}
+                      </td>
+                      <td className="py-3.5 px-4 whitespace-nowrap">
+                        <StatusIndicator
+                          label={member.subscriptionStatus}
+                          tone={getStatusTone(member.subscriptionStatus)}
+                        />
+                      </td>
+                      <td className="py-3.5 px-4 whitespace-nowrap">
+                        <div className="flex items-center justify-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => onSelectMember(member.id)}
+                            title="Ø¹Ø±Ø¶ Ù…Ù„Ù Ø§Ù„Ø¹Ø¶Ùˆ"
+                            className="p-2 rounded-lg text-[#2878C8] hover:bg-[#EAF3FC] transition-colors cursor-pointer"
+                          >
+                            <Eye className="w-4 h-4" />
+                          </button>
+                          {canEdit && (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => openEditModal(member)}
+                                title="ØªØ¹Ø¯ÙŠÙ„ Ø§Ù„Ø¨ÙŠØ§Ù†Ø§Øª"
+                                className="p-2 rounded-lg text-[#172B45] hover:bg-slate-100 transition-colors cursor-pointer"
+                              >
+                                <Pencil className="w-4 h-4" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setArchiveTarget(member)}
+                                title={
+                                  member.memberStatus === 'Ù†Ø´Ø·'
+                                    ? 'Ø£Ø±Ø´ÙØ© / Ø¥ÙŠÙ‚Ø§Ù Ø§Ù„Ø¹Ø¶Ùˆ Ù…Ø¹ Ø­ÙØ¸ Ø§Ù„Ø³Ø¬Ù„ Ø§Ù„Ù…Ø§Ù„ÙŠ'
+                                    : 'Ø¥Ø¹Ø§Ø¯Ø© ØªÙØ¹ÙŠÙ„ Ø§Ù„Ø¹Ø¶Ùˆ'
+                                }
+                                className={`p-2 rounded-lg transition-colors cursor-pointer ${
+                                  member.memberStatus === 'Ù†Ø´Ø·'
+                                    ? 'text-[#C67B1B] hover:bg-[#E99A35]/15'
+                                    : 'text-[#16A36A] hover:bg-[#16A36A]/10'
+                                }`}
+                              >
+                                {member.memberStatus === 'Ù†Ø´Ø·' ? (
+                                  <Archive className="w-4 h-4" />
+                                ) : (
+                                  <RotateCcw className="w-4 h-4" />
+                                )}
+                              </button>
+                            </>
+                          )}
+                        </div>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          {/* Mobile Responsive Cards (Uniform heights & consistent action buttons) */}
+          <div className="md:hidden space-y-3" data-testid="members-mobile-cards">
+            {filtered.map((member) => (
+              <div
+                key={member.id}
+                className={`bg-white rounded-xl border border-slate-200/80 p-4 space-y-3 ${
+                  member.memberStatus === 'Ù…ÙˆÙ‚ÙˆÙ' ? 'bg-slate-50 opacity-85' : ''
+                }`}
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      <span className="text-[11px] font-bold text-[#748399] tabular-nums">
+                        #{member.serial}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => onSelectMember(member.id)}
+                        className="text-sm font-bold text-[#123B70] text-right truncate"
+                      >
+                        {member.name}
+                      </button>
+                      {member.memberStatus === 'Ù…ÙˆÙ‚ÙˆÙ' && (
+                        <span className="px-1.5 py-0.5 rounded bg-slate-200 text-[#748399] text-[10px] font-bold">
+                          Ù…ÙˆÙ‚ÙˆÙ
+                        </span>
+                      )}
+                    </div>
+                    <div className="text-[11px] text-[#748399] mt-0.5 truncate">
+                      {member.groupName}
+                    </div>
+                  </div>
+                  <StatusIndicator
+                    label={member.subscriptionStatus}
+                    tone={getStatusTone(member.subscriptionStatus)}
+                  />
+                </div>
+
+                <div className="grid grid-cols-2 gap-2 p-2.5 rounded-lg bg-[#F8FAFC] text-xs text-[#748399]">
+                  <div className="truncate">
+                    Ø§Ù„Ù‡ÙˆÙŠØ©: <span className="text-[#172B45] font-medium tabular-nums">{member.nationalId}</span>
+                  </div>
+                  <div className="truncate">
+                    Ø§Ù„Ù…ÙŠÙ„Ø§Ø¯: <span className="text-[#172B45] font-medium tabular-nums">{member.birthDate}</span>
+                  </div>
+                  <div className="col-span-2 truncate">
+                    ØªØ§Ø±ÙŠØ® Ø§Ù„Ø¥Ø¶Ø§ÙØ©: <span className="text-[#172B45] font-medium tabular-nums">{member.joinDate}</span>
+                  </div>
+                </div>
+
+                <div className="pt-2 border-t border-slate-100 grid grid-cols-3 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => onSelectMember(member.id)}
+                    className={`h-9 rounded-lg bg-[#EAF3FC] text-[#2878C8] text-xs font-bold flex items-center justify-center gap-1 ${
+                      canEdit ? 'col-span-1' : 'col-span-3'
+                    }`}
+                  >
+                    <Eye className="w-3.5 h-3.5" />
+                    <span>Ø§Ù„Ù…Ù„Ù</span>
+                  </button>
+                  {canEdit && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => openEditModal(member)}
+                        className="h-9 rounded-lg bg-slate-100 text-[#172B45] text-xs font-semibold flex items-center justify-center gap-1"
+                      >
+                        <Pencil className="w-3.5 h-3.5" />
+                        <span>ØªØ¹Ø¯ÙŠÙ„</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setArchiveTarget(member)}
+                        className={`h-9 rounded-lg text-xs font-semibold flex items-center justify-center gap-1 ${
+                          member.memberStatus === 'Ù†Ø´Ø·'
+                            ? 'bg-[#E99A35]/14 text-[#C67B1B]'
+                            : 'bg-[#16A36A]/10 text-[#16A36A]'
+                        }`}
+                      >
+                        {member.memberStatus === 'Ù†Ø´Ø·' ? (
+                          <>
+                            <Archive className="w-3.5 h-3.5" />
+                            <span>Ø£Ø±Ø´ÙØ©</span>
+                          </>
+                        ) : (
+                          <>
+                            <RotateCcw className="w-3.5 h-3.5" />
+                            <span>ØªÙØ¹ÙŠÙ„</span>
+                          </>
+                        )}
+                      </button>
+                    </>
+                  )}
+                </div>
+              </div>
+            ))}
+          </div>
+        </>
+      )}
+
+      {/* Add / Edit Member Modal (Strictly Approved Fields Only) */}
+      <Modal
+        isOpen={modalOpen}
+        onClose={() => setModalOpen(false)}
+        title={editingMember ? 'ØªØ¹Ø¯ÙŠÙ„ Ø¨ÙŠØ§Ù†Ø§Øª Ø§Ù„Ø¹Ø¶Ùˆ' : 'Ø¥Ø¶Ø§ÙØ© Ø¹Ø¶Ùˆ Ø¬Ø¯ÙŠØ¯'}
+        subtitle="Ø§Ù„Ø¨ÙŠØ§Ù†Ø§Øª Ø§Ù„Ù…Ø¹ØªÙ…Ø¯Ø©: Ø§Ù„Ø§Ø³Ù…ØŒ Ø±Ù‚Ù… Ø§Ù„Ù‡ÙˆÙŠØ©ØŒ ØªØ§Ø±ÙŠØ® Ø§Ù„Ù…ÙŠÙ„Ø§Ø¯ØŒ ÙˆØ§Ù„Ù…Ø¬Ù…ÙˆØ¹Ø© Ø§Ù„ØªØ§Ø¨Ø¹Ø© Ù„Ù‡"
+      >
+        <form onSubmit={handleSave} className="space-y-4">
+          {formError && (
+            <div className="p-3 rounded-xl bg-[#DC5555]/10 border border-[#DC5555]/25 text-[#DC5555] text-xs font-semibold">
+              {formError}
+            </div>
+          )}
+
+          <div>
+            <label className="block text-xs font-bold text-[#172B45] mb-1.5">Ø§Ù„Ø§Ø³Ù… Ø§Ù„ÙƒØ§Ù…Ù„</label>
+            <input
+              type="text"
+              required
+              value={formName}
+              onChange={(e) => setFormName(e.target.value)}
+              placeholder="Ù…Ø«Ø§Ù„: Ø¹Ø¨Ø¯Ø§Ù„Ø¹Ø²ÙŠØ² Ù…Ø­Ù…Ø¯ Ù…Ø­Ø³Ù†"
+              className="w-full h-11 px-3.5 rounded-xl border border-slate-200 text-sm focus:outline-none focus:border-[#2878C8]"
+            />
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+            <div>
+              <label className="block text-xs font-bold text-[#172B45] mb-1.5">Ø±Ù‚Ù… Ø§Ù„Ù‡ÙˆÙŠØ©</label>
+              <input
+                type="text"
+                required
+                value={formNationalId}
+                onChange={(e) => setFormNationalId(e.target.value)}
+                placeholder="Ø£Ø¯Ø®Ù„ Ø±Ù‚Ù… Ø§Ù„Ù‡ÙˆÙŠØ©"
+                className="w-full h-11 px-3.5 rounded-xl border border-slate-200 text-sm tabular-nums focus:outline-none focus:border-[#2878C8]"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-bold text-[#172B45] mb-1.5">ØªØ§Ø±ÙŠØ® Ø§Ù„Ù…ÙŠÙ„Ø§Ø¯</label>
+              <input
+                type="date"
+                required
+                max={getTodayIsoDate()}
+                value={formBirthDate}
+                onChange={(e) => setFormBirthDate(e.target.value)}
+                className="w-full h-11 px-3.5 rounded-xl border border-slate-200 text-sm tabular-nums focus:outline-none focus:border-[#2878C8]"
+              />
+            </div>
+          </div>
+
+          <div className={editingMember ? 'grid grid-cols-1 sm:grid-cols-2 gap-3.5' : ''}>
+            <div>
+              <label className="block text-xs font-bold text-[#172B45] mb-1.5">
+                Ø§Ù„Ù…Ø¬Ù…ÙˆØ¹Ø© Ø§Ù„ØªØ§Ø¨Ø¹Ø© Ù„Ù‡
+              </label>
+              <select
+                value={formGroupId}
+                onChange={(e) => setFormGroupId(e.target.value)}
+                className="w-full h-11 px-3.5 rounded-xl border border-slate-200 text-sm focus:outline-none focus:border-[#2878C8]"
+              >
+                {groups.map((g) => (
+                  <option key={g.id} value={g.id}>
+                    {g.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            {editingMember && (
+              <div>
+                <label className="block text-xs font-bold text-[#172B45] mb-1.5">Ø­Ø§Ù„Ø© Ø§Ù„Ø¹Ø¶ÙˆÙŠØ©</label>
+                <select
+                  value={formMemberStatus}
+                  onChange={(e) => setFormMemberStatus(e.target.value as MemberStatus)}
+                  className="w-full h-11 px-3.5 rounded-xl border border-slate-200 text-sm focus:outline-none focus:border-[#2878C8]"
+                >
+                  <option value="Ù†Ø´Ø·">Ù†Ø´Ø·</option>
+                  <option value="Ù…ÙˆÙ‚ÙˆÙ">Ù…ÙˆÙ‚ÙˆÙ / Ù…Ø¤Ø±Ø´Ù</option>
+                </select>
+              </div>
+            )}
+          </div>
+
+          {!editingMember && (
+            <div className="p-3 rounded-xl bg-[#F8FAFC] border border-slate-200/80 text-[11px] text-[#748399]">
+              ÙŠØªÙ… ØªØ³Ø¬ÙŠÙ„ Ø§Ù„Ø¹Ø¶Ùˆ Ø§Ù„Ø¬Ø¯ÙŠØ¯ Ø¨Ø±ØµÙŠØ¯ Ø³Ø¯Ø§Ø¯ Ù…Ø¨Ø¯Ø¦ÙŠ (0 Ø±.Ø³) ÙˆÙŠÙØ­Ø³Ø¨ Ù„Ù‡ Ø§Ø´ØªØ±Ø§Ùƒ Ø§Ù„Ø³Ù†Ø© Ø§Ù„Ù…Ø§Ù„ÙŠØ© Ø§Ù„Ø­Ø§Ù„ÙŠØ©
+              Ø­ØªÙ‰ ÙŠØªÙ… ØªØ³Ø¬ÙŠÙ„ Ù…Ø¯ÙÙˆØ¹Ø§ØªÙ‡ ÙÙŠ Ø³Ø¬Ù„ Ø§Ù„Ø³Ø¯Ø§Ø¯.
+            </div>
+          )}
+
+          <div className="pt-3 flex items-center justify-end gap-2.5">
+            <button
+              type="button"
+              onClick={() => setModalOpen(false)}
+              className="h-10 px-4 rounded-xl bg-slate-100 hover:bg-slate-200 text-sm font-semibold text-[#172B45] transition-colors cursor-pointer"
+            >
+              Ø¥Ù„ØºØ§Ø¡
+            </button>
+            <button
+              type="submit"
+              className="h-10 px-5 rounded-xl bg-[#2878C8] hover:bg-[#123B70] text-sm font-semibold text-white transition-colors cursor-pointer"
+            >
+              Ø­ÙØ¸ Ø§Ù„Ø¨ÙŠØ§Ù†Ø§Øª
+            </button>
+          </div>
+        </form>
+      </Modal>
+
+      <ConfirmModal
+        isOpen={Boolean(archiveTarget)}
+        onClose={() => setArchiveTarget(null)}
+        onConfirm={() => archiveTarget && onToggleArchiveMember(archiveTarget.id)}
+        variant={archiveTarget?.memberStatus === 'Ù†Ø´Ø·' ? 'warning' : 'primary'}
+        confirmLabel={archiveTarget?.memberStatus === 'Ù†Ø´Ø·' ? 'ØªØ£ÙƒÙŠØ¯ Ø§Ù„Ø£Ø±Ø´ÙØ©' : 'ØªØ£ÙƒÙŠØ¯ Ø§Ù„ØªÙØ¹ÙŠÙ„'}
+        title={archiveTarget?.memberStatus === 'Ù†Ø´Ø·' ? 'ØªØ£ÙƒÙŠØ¯ Ø¥ÙŠÙ‚Ø§Ù / Ø£Ø±Ø´ÙØ© Ø§Ù„Ø¹Ø¶Ùˆ' : 'Ø¥Ø¹Ø§Ø¯Ø© ØªÙØ¹ÙŠÙ„ Ø§Ù„Ø¹Ø¶Ùˆ'}
+        message={
+          archiveTarget?.memberStatus === 'Ù†Ø´Ø·'
+            ? `Ø³ÙŠØªÙ… ØªØ­ÙˆÙŠÙ„ Ø­Ø§Ù„Ø© Ø§Ù„Ø¹Ø¶Ùˆ "${archiveTarget?.name ?? ''}" Ø¥Ù„Ù‰ Ù…ÙˆÙ‚ÙˆÙ Ù…Ø¹ Ø§Ù„Ø­ÙØ§Ø¸ Ø§Ù„ÙƒØ§Ù…Ù„ Ø¹Ù„Ù‰ ØªØ§Ø±ÙŠØ®Ù‡ Ø§Ù„Ù…Ø§Ù„ÙŠ ÙˆØ³Ø¬Ù„Ø§Øª Ø§Ù„Ø³Ø¯Ø§Ø¯ ÙˆØ§Ù„Ù‚Ø·Ø§Øª Ø¯ÙˆÙ† Ø­Ø°Ù.`
+            : `Ù‡Ù„ ØªØ±ÙŠØ¯ Ø¥Ø¹Ø§Ø¯Ø© ØªÙØ¹ÙŠÙ„ Ø§Ù„Ø¹Ø¶Ùˆ "${archiveTarget?.name ?? ''}" Ø¥Ù„Ù‰ Ø§Ù„Ø­Ø§Ù„Ø© Ø§Ù„Ù†Ø´Ø·Ø©ØŸ`
+        }
+      />
+
+      <ImportMembersModal
+        isOpen={importModalOpen}
+        onClose={() => { setImportModalOpen(false); setImportResult(null); setImportValidation(null); }}
+        onImport={async (files: File[]) => {
+          if (!files.length) return;
+          try {
+            const rows = await parseImportFile(files[0]);
+            const validation = validateAndPrepareImport(rows, members, groups);
+            setImportValidation({
+              validCount: validation.stats.validCount,
+              errorCount: validation.stats.errorCount,
+              duplicateCount: validation.stats.duplicateCount,
+              errors: validation.errors,
+              duplicates: validation.duplicates,
+            });
+            if (validation.stats.validCount > 0) {
+              const importData = convertToMemberImportData(validation.validRows);
+              const result = await handleImportOfficialMembers(importData);
+              setImportResult(result);
+            } else {
+              setImportResult({ imported: 0, skipped: 0, errors: ['Ù„Ø§ ØªÙˆØ¬Ø¯ ØµÙÙˆÙ ØµØ§Ù„Ø­Ø© Ù„Ù„Ø§Ø³ØªÙŠØ±Ø§Ø¯'], details: [] });
+            }
+          } catch (err) {
+            setImportResult({ imported: 0, skipped: 0, errors: [(err as Error).message], details: [] });
+          }
+        }}
+        result={importResult}
+        groups={groups.map(g => ({ id: g.id, name: g.name }))}
+      />
+    </div>
+  );
+}
+
+function MemberDetailsView({
+  member,
+  subscriptions,
+  yearConfigs,
+  payments,
+  qittat,
+  marriageAids,
+  canEdit,
+  onBack,
+  onEdit,
+}: {
+  member: Member;
+  subscriptions: MemberYearSubscription[];
+  yearConfigs: YearConfig[];
+  payments: PaymentRecord[];
+  qittat: Qitta[];
+  marriageAids: MarriageAid[];
+  canEdit: boolean;
+  onBack: () => void;
+  onEdit: () => void;
+}) {
+  const [activeTab, setActiveTab] = useState<'subscriptions' | 'payments' | 'qittat' | 'marriage'>(
+    'subscriptions'
+  );
+
+  const memberSubs = subscriptions.filter((s) => s.memberId === member.id);
+  let totalDueAll = 0;
+  let totalPaidAll = 0;
+  let totalRemainingAll = 0;
+
+  const yearRows = [...memberSubs]
+    .sort((a, b) => a.year - b.year)
+    .map((sub) => {
+      const cfg = yearConfigs.find((y) => y.year === sub.year);
+      const totals = computeMemberYearTotals(sub, cfg);
+      const isFutureUntouched =
+        isFutureScheduledYear(sub.year) &&
+        toHalalas(totals.totalPaid) === 0 &&
+        !isSubscriptionRowOverdue(sub, totals, sub.year);
+
+      totalPaidAll = addCurrency(totalPaidAll, totals.totalPaid);
+      if (!isFutureUntouched) {
+        totalDueAll = addCurrency(totalDueAll, totals.totalDue);
+        totalRemainingAll = addCurrency(totalRemainingAll, totals.remaining);
+      }
+      return { sub, cfg, totals, isFutureUntouched };
+    });
+
+  const memberPayments = payments.filter((p) => p.memberId === member.id);
+  const memberQittat = qittat
+    .map((q) => {
+      const p = q.participants.find((part) => part.memberId === member.id);
+      return p ? { qitta: q, participant: p } : null;
+    })
+    .filter(Boolean) as { qitta: Qitta; participant: Qitta['participants'][0] }[];
+
+  const memberAids = marriageAids.filter((a) => a.memberId === member.id);
+
+  const tabs = [
+    { id: 'subscriptions' as const, label: 'Ø³Ø¬Ù„ Ø§Ù„Ø§Ø´ØªØ±Ø§ÙƒØ§Øª Ø­Ø³Ø¨ Ø§Ù„Ø³Ù†ÙˆØ§Øª' },
+    { id: 'payments' as const, label: 'Ø³Ø¬Ù„ Ø§Ù„Ù…Ø¯ÙÙˆØ¹Ø§Øª' },
+    { id: 'qittat' as const, label: 'Ø§Ù„Ù‚Ø·Ø§Øª Ø§Ù„Ù…Ø´Ø§Ø±ÙƒØ©' },
+    { id: 'marriage' as const, label: 'Ù…Ø¹ÙˆÙ†Ø© Ø§Ù„Ø²ÙˆØ§Ø¬' },
+  ];
+
+  return (
+    <div className="space-y-5 sm:space-y-6">
+      <div className="flex flex-wrap items-center justify-between gap-2.5">
+        <button
+          type="button"
+          onClick={onBack}
+          className="h-10 inline-flex items-center gap-2 px-3.5 rounded-xl bg-white border border-slate-200 hover:border-[#2878C8] text-xs sm:text-sm font-semibold text-[#172B45] transition-colors cursor-pointer"
+        >
+          <ArrowRight className="w-4 h-4" />
+          <span>Ø§Ù„Ø¹ÙˆØ¯Ø© Ù„Ù‚Ø§Ø¦Ù…Ø© Ø§Ù„Ø£Ø¹Ø¶Ø§Ø¡</span>
+        </button>
+
+        {canEdit && (
+          <button
+            type="button"
+            onClick={onEdit}
+            className="h-10 inline-flex items-center gap-2 px-4 rounded-xl bg-[#2878C8] hover:bg-[#123B70] text-xs sm:text-sm font-semibold text-white transition-colors cursor-pointer"
+          >
+            <Pencil className="w-4 h-4" />
+            <span>ØªØ¹Ø¯ÙŠÙ„ Ø¨ÙŠØ§Ù†Ø§Øª Ø§Ù„Ø¹Ø¶Ùˆ</span>
+          </button>
+        )}
+      </div>
+
+      {/* Member Profile Header Card */}
+      <div className="bg-white rounded-2xl border border-slate-200/80 p-5 sm:p-6 shadow-[0_1px_3px_rgba(18,59,112,0.04)]">
+        <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 pb-5 border-b border-slate-100">
+          <div className="flex items-center gap-4">
+            <div className="w-12 h-12 sm:w-14 sm:h-14 rounded-2xl bg-gradient-to-br from-[#123B70] to-[#2878C8] text-white text-lg sm:text-xl font-bold flex items-center justify-center shrink-0">
+              {member.name.slice(0, 1)}
+            </div>
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-2">
+                <h1 className="text-lg sm:text-xl font-bold text-[#172B45]">{member.name}</h1>
+                <StatusIndicator
+                  label={member.subscriptionStatus}
+                  tone={getStatusTone(member.subscriptionStatus)}
+                />
+              </div>
+              <div className="mt-1 flex flex-wrap items-center gap-3 text-xs text-[#748399]">
+                <span>Ø§Ù„Ø­Ø§Ù„Ø©: {member.memberStatus}</span>
+                <span>Â·</span>
+                <span className="tabular-nums">Ø§Ù„Ø±Ù‚Ù… Ø§Ù„ØªØ³Ù„Ø³Ù„ÙŠ: #{member.serial}</span>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div className="mt-5 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 text-sm">
+          <div className="flex items-center gap-2.5">
+            <CreditCard className="w-4 h-4 text-[#2878C8] shrink-0" />
+            <div className="min-w-0">
+              <div className="text-[11px] text-[#748399]">Ø±Ù‚Ù… Ø§Ù„Ù‡ÙˆÙŠØ©</div>
+              <div className="font-semibold text-[#172B45] tabular-nums">{member.nationalId}</div>
+            </div>
+          </div>
+          <div className="flex items-center gap-2.5">
+            <Calendar className="w-4 h-4 text-[#2878C8] shrink-0" />
+            <div className="min-w-0">
+              <div className="text-[11px] text-[#748399]">ØªØ§Ø±ÙŠØ® Ø§Ù„Ù…ÙŠÙ„Ø§Ø¯</div>
+              <div className="font-semibold text-[#172B45] tabular-nums">{member.birthDate}</div>
+            </div>
+          </div>
+          <div className="flex items-center gap-2.5">
+            <Layers className="w-4 h-4 text-[#2878C8] shrink-0" />
+            <div className="min-w-0">
+              <div className="text-[11px] text-[#748399]">Ø§Ù„Ù…Ø¬Ù…ÙˆØ¹Ø©</div>
+              <div className="font-semibold text-[#172B45] truncate">{member.groupName}</div>
+            </div>
+          </div>
+          <div className="flex items-center gap-2.5">
+            <Calendar className="w-4 h-4 text-[#2878C8] shrink-0" />
+            <div className="min-w-0">
+              <div className="text-[11px] text-[#748399]">ØªØ§Ø±ÙŠØ® Ø§Ù„Ø¥Ø¶Ø§ÙØ©</div>
+              <div className="font-semibold text-[#172B45] tabular-nums">{member.joinDate}</div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {/* Financial Summary */}
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+        <StatCard
+          title="Ø¥Ø¬Ù…Ø§Ù„ÙŠ Ø§Ù„Ø§Ø´ØªØ±Ø§ÙƒØ§Øª Ø§Ù„Ù…Ø³ØªØ­Ù‚Ø©"
+          value={formatCurrency(totalDueAll)}
+          subtitle="Ù„Ù„Ø³Ù†ÙˆØ§Øª Ø§Ù„Ù…Ø³ØªØ­Ù‚Ø© ÙˆØ§Ù„Ù†Ø´Ø·Ø©"
+          icon={CreditCard}
+          accent="blue"
+        />
+        <StatCard
+          title="Ø¥Ø¬Ù…Ø§Ù„ÙŠ Ø§Ù„Ù…Ø¨Ø§Ù„Øº Ø§Ù„Ù…Ø³Ø¯Ø¯Ø©"
+          value={formatCurrency(totalPaidAll)}
+          subtitle="Ø´Ø§Ù…Ù„Ø© Ø±Ø³ÙˆÙ… Ø§Ù„ØªØ£Ø³ÙŠØ³ ÙˆØ§Ù„Ø§Ø´ØªØ±Ø§ÙƒØ§Øª"
+          icon={CheckCircle2}
+          accent="green"
+        />
+        <StatCard
+          title="Ø¥Ø¬Ù…Ø§Ù„ÙŠ Ø§Ù„Ù…Ø¨Ø§Ù„Øº Ø§Ù„Ù…ØªØ£Ø®Ø±Ø©"
+          value={formatCurrency(totalRemainingAll)}
+          subtitle={totalRemainingAll === 0 ? 'Ù„Ø§ ØªÙˆØ¬Ø¯ Ù…ØªØ£Ø®Ø±Ø§Øª Ø¹Ù„Ù‰ Ø§Ù„Ø¹Ø¶Ùˆ' : 'Ù…ØªØ¨Ù‚ÙŠ Ù‚ÙŠØ¯ Ø§Ù„Ø³Ø¯Ø§Ø¯'}
+          icon={AlertCircle}
+          accent={totalRemainingAll > 0 ? 'red' : 'royal'}
+        />
+      </div>
+
+      {/* Tabs */}
+      <div className="bg-white rounded-xl border border-slate-200/80 shadow-[0_1px_3px_rgba(18,59,112,0.04)] overflow-hidden">
+        <div className="flex items-center gap-1.5 p-2 bg-[#F8FAFC] border-b border-slate-200/80 overflow-x-auto">
+          {tabs.map((tab) => (
+            <button
+              key={tab.id}
+              type="button"
+              onClick={() => setActiveTab(tab.id)}
+              className={`h-9 px-3.5 rounded-lg text-xs sm:text-sm font-semibold whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+                activeTab === tab.id
+                  ? 'bg-[#2878C8] text-white shadow-sm'
+                  : 'text-[#748399] hover:text-[#172B45] hover:bg-white'
+              }`}
+            >
+              {tab.label}
+            </button>
+          ))}
+        </div>
+
+        <div className="p-4 sm:p-5">
+          {activeTab === 'subscriptions' && (
+            <div className="space-y-4">
+              {yearRows.length === 0 ? (
+                <p className="text-sm text-[#748399]">Ù„Ø§ ØªÙˆØ¬Ø¯ Ø§Ø´ØªØ±Ø§ÙƒØ§Øª Ù…Ø³Ø¬Ù„Ø© Ù„Ù‡Ø°Ø§ Ø§Ù„Ø¹Ø¶Ùˆ Ø¨Ø¹Ø¯.</p>
+              ) : (
+                yearRows.map(({ sub, cfg, totals, isFutureUntouched }) => (
+                  <div key={sub.year} className="rounded-xl border border-slate-200 p-4 space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        <span className="font-bold text-[#123B70]">Ø§Ù„Ø³Ù†Ø© Ø§Ù„Ù…Ø§Ù„ÙŠØ© {sub.year}</span>
+                        {isFutureUntouched && (
+                          <StatusIndicator label="Ø³Ù†Ø© Ù‚Ø§Ø¯Ù…Ø© Ù…Ø¬Ø¯ÙˆÙ„Ø©" tone="neutral" />
+                        )}
+                      </div>
+                      <div className="flex flex-wrap items-center gap-3 sm:gap-4 text-xs tabular-nums">
+                        <span>Ø§Ù„Ù…Ø³ØªØ­Ù‚: {formatCurrency(totals.totalDue)}</span>
+                        <span className="text-[#16A36A] font-semibold">
+                          Ø§Ù„Ù…Ø³Ø¯Ø¯: {formatCurrency(totals.totalPaid)}
+                        </span>
+                        <span
+                          className={
+                            totals.remaining > 0
+                              ? isFutureUntouched
+                                ? 'text-[#748399]'
+                                : 'text-[#DC5555] font-bold'
+                              : 'text-[#748399]'
+                          }
+                        >
+                          Ø§Ù„Ù…ØªØ¨Ù‚ÙŠ: {formatCurrency(totals.remaining)}
+                        </span>
+                      </div>
+                    </div>
+
+                    <div className="text-xs flex items-center justify-between p-2.5 rounded-lg bg-[#F8FAFC] border border-slate-200/70">
+                      <span className="text-[#748399]">Ø±Ø³ÙˆÙ… Ø§Ù„ØªØ£Ø³ÙŠØ³ Ø§Ù„Ø³Ù†ÙˆÙŠØ©:</span>
+                      <span className="font-bold tabular-nums text-[#172B45]">
+                        {formatCurrency(totals.foundingPaid)} Ù…Ù† {formatCurrency(totals.foundingDue)}
+                      </span>
+                    </div>
+
+                    <div className="grid grid-cols-3 sm:grid-cols-6 lg:grid-cols-12 gap-2">
+                      {sub.months.map((st, idx) => {
+                        const paidAmt = totals.monthPaidAmounts[idx] ?? 0;
+                        const cls =
+                          st === 'paid'
+                            ? 'bg-[#16A36A]/10 text-[#16A36A] border-[#16A36A]/25'
+                            : st === 'overdue'
+                              ? 'bg-[#DC5555]/10 text-[#DC5555] border-[#DC5555]/25'
+                              : st === 'partial'
+                                ? 'bg-[#E99A35]/12 text-[#C67B1B] border-[#E99A35]/30'
+                                : 'bg-slate-100 text-[#748399] border-slate-200';
+                        const label =
+                          st === 'paid'
+                            ? 'Ù…Ø³Ø¯Ø¯'
+                            : st === 'overdue'
+                              ? 'Ù…ØªØ£Ø®Ø±'
+                              : st === 'partial'
+                                ? `${paidAmt}/${cfg?.monthlyFee ?? 0}`
+                                : 'Ù‚Ø§Ø¯Ù…';
+                        return (
+                          <div
+                            key={ARABIC_MONTHS[idx]}
+                            className={`rounded-lg border p-2 text-center ${cls}`}
+                          >
+                            <div className="text-[11px] font-bold">{ARABIC_MONTHS[idx]}</div>
+                            <div className="text-[10px] mt-0.5 font-medium tabular-nums">{label}</div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                ))
+              )}
+            </div>
+          )}
+
+          {activeTab === 'payments' && (
+            <div className="overflow-x-auto">
+              {memberPayments.length === 0 ? (
+                <p className="text-sm text-[#748399]">Ù„Ø§ ØªÙˆØ¬Ø¯ Ø¹Ù…Ù„ÙŠØ§Øª Ø³Ø¯Ø§Ø¯ Ù…Ø³Ø¬Ù„Ø© Ù„Ù‡Ø°Ø§ Ø§Ù„Ø¹Ø¶Ùˆ.</p>
+              ) : (
+                <table className="w-full text-right border-collapse min-w-[600px]">
+                  <thead>
+                    <tr className="bg-[#F8FAFC] border-b border-slate-200 text-xs font-bold text-[#748399]">
+                      <th className="py-3 px-4">Ø§Ù„Ø³Ù†Ø©</th>
+                      <th className="py-3 px-4">Ø§Ù„Ø£Ø´Ù‡Ø± / Ø§Ù„Ø¨ÙŠØ§Ù†</th>
+                      <th className="py-3 px-4">Ø§Ù„Ù…Ø·Ù„ÙˆØ¨ Ù‚Ø¨Ù„</th>
+                      <th className="py-3 px-4">Ø§Ù„Ù…Ø¯ÙÙˆØ¹</th>
+                      <th className="py-3 px-4">Ø§Ù„Ù…ØªØ¨Ù‚ÙŠ Ø¨Ø¹Ø¯</th>
+                      <th className="py-3 px-4">Ø§Ù„ØªØ§Ø±ÙŠØ®</th>
+                      <th className="py-3 px-4">Ø§Ù„Ø­Ø§Ù„Ø©</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 text-sm">
+                    {memberPayments.map((p) => (
+                      <tr key={p.id}>
+                        <td className="py-3 px-4 font-bold tabular-nums">{p.year}</td>
+                        <td className="py-3 px-4 text-xs text-[#172B45]">{p.monthsLabel}</td>
+                        <td className="py-3 px-4 text-xs tabular-nums">{formatCurrency(p.dueAmount)}</td>
+                        <td className="py-3 px-4 font-bold text-[#16A36A] tabular-nums">
+                          {formatCurrency(p.amount)}
+                        </td>
+                        <td className="py-3 px-4 font-bold text-[#DC5555] tabular-nums">
+                          {formatCurrency(p.remainingAmount)}
+                        </td>
+                        <td className="py-3 px-4 text-xs text-[#748399] tabular-nums">{p.date}</td>
+                        <td className="py-3 px-4">
+                          <StatusIndicator
+                            label={p.status}
+                            tone={p.status === 'Ù…ÙƒØªÙ…Ù„' ? 'success' : 'warning'}
+                          />
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              )}
+            </div>
+          )}
+
+          {activeTab === 'qittat' && (
+            <div className="overflow-x-auto">
+              {memberQittat.length === 0 ? (
+                <p className="text-sm text-[#748399]">Ù„Ù… ÙŠØ´Ø§Ø±Ùƒ Ù‡Ø°Ø§ Ø§Ù„Ø¹Ø¶Ùˆ ÙÙŠ Ù‚Ø·Ø§Øª Ù…Ø³Ø¬Ù„Ø© Ø­Ø§Ù„ÙŠØ§Ù‹.</p>
+              ) : (
+                <table className="w-full text-right border-collapse min-w-[520px]">
+                  <thead>
+                    <tr className="bg-[#F8FAFC] border-b border-slate-200 text-xs font-bold text-[#748399]">
+                      <th className="py-3 px-4">Ø§Ø³Ù… Ø§Ù„Ù‚Ø·Ø©</th>
+                      <th className="py-3 px-4">Ø§Ù„ØªØ§Ø±ÙŠØ®</th>
+                      <th className="py-3 px-4">Ø­ØµØ© Ø§Ù„Ø¹Ø¶Ùˆ</th>
+                      <th className="py-3 px-4">Ø§Ù„Ù…Ø³Ø¯Ø¯</th>
+                      <th className="py-3 px-4">Ø§Ù„Ø­Ø§Ù„Ø©</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 text-sm">
+                    {memberQittat.map(({ qitta, participant }) => (
+                      <tr key={qitta.id}>
+                        <td className="py-3 px-4 font-bold text-[#172B45]">{qitta.name}</td>
+                        <td className="py-3 px-4 text-xs text-[#748399] tabular-nums">
+                          {qitta.createdAt}
+                        </td>
+                        <td className="py-3 px-4 font-semibold tabular-nums">
+                          {formatCurrency(participant.shareAmount)}
+                        </td>
+                        <td className="py-3 px-4 font-bold text-[#16A36A] tabular-nums">
+                          {formatCurrency(participant.paidAmount)}
+                        </td>
+                        <td className="py-3 px-4">
+                          <StatusIndicator
+                            label={participant.status}
+                            tone={
+                              participant.status === 'Ø³Ø¯Ø¯ ÙƒØ§Ù…Ù„ Ø§Ù„Ù…Ø¨Ù„Øº'
+                                ? 'success'
+                                : participant.status === 'Ø¯ÙØ¹ Ø¬Ø²Ø¦ÙŠØ§Ù‹'
+                                  ? 'warning'
+                                  : 'danger'
+                            }
+                          />
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              )}
+            </div>
+          )}
+
+          {activeTab === 'marriage' && (
+            <div className="overflow-x-auto">
+              {memberAids.length === 0 ? (
+                <p className="text-sm text-[#748399]">Ù„Ø§ ØªÙˆØ¬Ø¯ Ø³Ø¬Ù„Ø§Øª Ù…Ø¹ÙˆÙ†Ø© Ø²ÙˆØ§Ø¬ Ù„Ù‡Ø°Ø§ Ø§Ù„Ø¹Ø¶Ùˆ.</p>
+              ) : (
+                <table className="w-full text-right border-collapse min-w-[520px]">
+                  <thead>
+                    <tr className="bg-[#F8FAFC] border-b border-slate-200 text-xs font-bold text-[#748399]">
+                      <th className="py-3 px-4">Ù‚ÙŠÙ…Ø© Ø§Ù„Ù…Ø¹ÙˆÙ†Ø©</th>
+                      <th className="py-3 px-4">ØªØ§Ø±ÙŠØ® Ø§Ù„Ø§Ø³ØªØ­Ù‚Ø§Ù‚</th>
+                      <th className="py-3 px-4">ØªØ§Ø±ÙŠØ® Ø§Ù„ØµØ±Ù</th>
+                      <th className="py-3 px-4">Ø§Ù„Ø­Ø§Ù„Ø©</th>
+                      <th className="py-3 px-4">Ù…Ù„Ø§Ø­Ø¸Ø§Øª</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 text-sm">
+                    {memberAids.map((a) => (
+                      <tr key={a.id}>
+                        <td className="py-3 px-4 font-bold text-[#123B70] tabular-nums">
+                          {formatCurrency(a.amount)}
+                        </td>
+                        <td className="py-3 px-4 text-xs tabular-nums">{a.dueDate}</td>
+                        <td className="py-3 px-4 text-xs tabular-nums">{a.disbursementDate}</td>
+                        <td className="py-3 px-4">
+                          <StatusIndicator
+                            label={a.status}
+                            tone={
+                              a.status === 'ØªÙ… Ø§Ù„ØµØ±Ù'
+                                ? 'success'
+                                : a.status === 'Ù…Ø³ØªØ­Ù‚Ø©'
+                                  ? 'info'
+                                  : 'warning'
+                            }
+                          />
+                        </td>
+                        <td className="py-3 px-4 text-xs text-[#748399]">{a.notes}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              )}
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
+

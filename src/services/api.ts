@@ -186,7 +186,7 @@ export async function refreshDues(year: number): Promise<{ success: boolean; cre
 // ============================================================
 // PAYMENTS
 // ============================================================
-export interface PaymentRecord {
+export interface PaymentRecordInput {
   memberId: string;
   year: number;
   allocatedToFounding: number;
@@ -198,7 +198,7 @@ export interface PaymentRecord {
   idempotencyKey: string;
 }
 
-export async function recordPayment(data: PaymentRecord): Promise<{ success: boolean; paymentId: string; message: string }> {
+export async function recordPayment(data: PaymentRecordInput): Promise<{ success: boolean; paymentId: string; message: string }> {
   return apiCall('/payments', {
     method: 'POST',
     body: JSON.stringify(data),

@@ -1,0 +1,751 @@
+import { test, expect, devices } from '@playwright/test';
+
+// ============================================================================
+// CONFIGURATION & TEST DATA (matching global-setup.ts seeded users)
+// ============================================================================
+
+const TEST_USERS = {
+  fundManager: { username: 'm.mohsen', password: 'password123', role: 'مدير الصندوق' },
+  groupLeader: { username: 'group.leader', password: 'password123', role: 'رئيس المجموعة' },
+  qittaManager: { username: 'qitta.manager', password: 'password123', role: 'مسؤول القطات' },
+};
+
+const MARRIAGE_AID_STATUSES = ['مستحقة', 'تم الصرف', 'قيد الانتظار'] as const;
+
+const VIEWPORTS = {
+  mobile: devices['iPhone 14'],
+  tablet: devices['iPad Pro 11'],
+  desktop: devices['Desktop Chrome'],
+};
+
+const createTestMarriageAid = (overrides = {}) => ({
+  memberName: 'أحمد محمد',
+  nationalId: '1010101010',
+  birthDate: '2005-01-15',
+  amount: 10000,
+  dueDate: '2026-12-15',
+  disbursementDate: '—',
+  status: 'مستحقة' as const,
+  notes: 'اختبار آلي',
+  ...overrides,
+});
+
+// ============================================================================
+// HELPER FUNCTIONS
+// ============================================================================
+
+async function login(page, username, password) {
+  await page.goto('/login');
+  await page.waitForLoadState('domcontentloaded');
+  await page.waitForSelector('#login-username', { timeout: 30000, state: 'visible' });
+  await page.fill('#login-username', username);
+  await page.fill('#login-password', password);
+  await page.click('button[type="submit"]');
+  await page.waitForURL('**/dashboard', { timeout: 30000, waitUntil: 'commit' });
+  await page.waitForTimeout(2000);
+}
+
+async function navigateToMarriageAid(page) {
+  await page.goto('/marriage-aid');
+  await page.waitForLoadState('networkidle');
+  // Wait for loading overlay to disappear
+  await expect(page.locator('text=جاري تحميل البيانات')).toBeHidden({ timeout: 20000 });
+}
+
+async function openAddModal(page) {
+  await page.click('button:has-text("تسجيل معونة جديدة")');
+  await expect(page.locator('text=تسجيل معونة زواج جديدة')).toBeVisible({ timeout: 5000 });
+}
+
+async function fillMarriageAidForm(page, data) {
+  await page.selectOption('select[label="اختيار العضو"]', data.memberName);
+  await page.fill('input[label="قيمة المعونة (ر.س)"]', String(data.amount));
+  await page.fill('input[label="تاريخ الاستحقاق"]', data.dueDate);
+  if (data.disbursementDate && data.disbursementDate !== '—') {
+    await page.fill('input[label="تاريخ الصرف"]', data.disbursementDate);
+  }
+  await page.selectOption('select[label="حالة المعونة"]', data.status);
+  if (data.notes) {
+    await page.fill('textarea[label="ملاحظات"]', data.notes);
+  }
+}
+
+async function submitMarriageAidForm(page) {
+  await page.click('button:has-text("حفظ المعونة")');
+  await expect(page.locator('text=تسجيل معونة زواج جديدة')).toBeHidden({ timeout: 5000 });
+}
+
+async function closeModal(page) {
+  await page.click('button:has-text("إلغاء")');
+  await expect(page.locator('text=تسجيل معونة زواج جديدة')).toBeHidden({ timeout: 2000 });
+}
+
+async function cleanupTestData(page) {
+  // Clean up test marriage aids via console evaluation
+  await page.evaluate(async () => {
+    try {
+      const { firestoreService } = await import('../services/firestore');
+      const aids = await firestoreService.listMarriageAids({});
+      const testAids = aids.filter(a => a.notes?.includes('اختبار آلي') || a.memberName.includes('اختبار'));
+      for (const aid of testAids) {
+        await firestoreService.deleteMarriageAid(aid.id);
+      }
+      console.log(`Cleaned up ${testAids.length} test marriage aids`);
+    } catch (e) {
+      console.warn('Cleanup failed:', e);
+    }
+  });
+}
+
+function formatCurrencyForTest(amount: number): string {
+  return amount.toLocaleString('ar-SA') + ' ر.س';
+}
+
+// ============================================================================
+// TEST SUITE: MARRIAGE AID PAGE
+// ============================================================================
+
+for (const [roleName, user] of Object.entries(TEST_USERS)) {
+  for (const [viewportName, viewport] of Object.entries(VIEWPORTS)) {
+    test.describe.configure({ retries: 1 });
+    
+    test.describe(`Marriage Aid - ${roleName} - ${viewportName}`, () => {
+      test.use({ ...viewport });
+
+      test.beforeEach(async ({ page }) => {
+        await login(page, user.username, user.password);
+        await navigateToMarriageAid(page);
+      });
+
+      test.afterEach(async ({ page }) => {
+        await cleanupTestData(page);
+      });
+
+      // ========================================================================
+      // UI RENDERING & PERMISSIONS
+      // ========================================================================
+      
+      test('should render Marriage Aid page correctly', async ({ page }) => {
+        // Page header
+        await expect(page.locator('text=معونة الزواج')).toBeVisible();
+        await expect(page.locator('text=إدارة ومتابعة معونات الزواج')).toBeVisible();
+        
+        // Policy note banner
+        await expect(page.locator('text=ملاحظة تنظيمية')).toBeVisible();
+        await expect(page.locator('text=سجل معونة الزواج يُدار كبند مستقل')).toBeVisible();
+        
+        // KPI Cards
+        await expect(page.locator('text=عدد المستفيدين')).toBeVisible();
+        await expect(page.locator('text=إجمالي المعونات')).toBeVisible();
+        await expect(page.locator('text=المعونات المصروفة')).toBeVisible();
+        await expect(page.locator('text=المعونات المتبقية للصرف')).toBeVisible();
+        
+        // Search & Filter
+        await expect(page.locator('input[placeholder="بحث باسم العضو أو رقم الهوية..."]')).toBeVisible();
+        await expect(page.locator('select[value="all"]')).toBeVisible();
+        
+        // Add button - permission based
+        const canAdd = user.role === 'مدير الصندوق';
+        const addButton = page.locator('button:has-text("تسجيل معونة جديدة")');
+        if (canAdd) {
+          await expect(addButton).toBeVisible();
+        } else {
+          await expect(addButton).not.toBeVisible();
+        }
+      });
+
+      test('should show correct KPI calculations', async ({ page }) => {
+        // KPIs should render with currency formatting
+        await expect(page.locator('text=ر.س')).toBeVisible({ timeout: 5000 });
+      });
+
+      // ========================================================================
+      // ADD MARRIAGE AID - FUND MANAGER ONLY
+      // ========================================================================
+      
+      test.describe('Add Marriage Aid', () => {
+        test('should open add modal when clicking "تسجيل معونة جديدة"', async ({ page }) => {
+          if (user.role !== 'مدير الصندوق') {
+            test.skip();
+          }
+          
+          await openAddModal(page);
+          
+          // Modal content validation
+          await expect(page.locator('text=تسجيل معونة زواج جديدة')).toBeVisible();
+          await expect(page.locator('text=أدخل بيانات المستفيد')).toBeVisible();
+          
+          // Form fields
+          await expect(page.locator('label:has-text("اختيار العضو")')).toBeVisible();
+          await expect(page.locator('label:has-text("قيمة المعونة")')).toBeVisible();
+          await expect(page.locator('label:has-text("تاريخ الاستحقاق")')).toBeVisible();
+          await expect(page.locator('label:has-text("تاريخ الصرف")')).toBeVisible();
+          await expect(page.locator('label:has-text("حالة المعونة")')).toBeVisible();
+          await expect(page.locator('label:has-text("ملاحظات")')).toBeVisible();
+          
+          // Member dropdown should have eligible members
+          const memberSelect = page.locator('select[label="اختيار العضو"]');
+          await expect(memberSelect).toBeVisible();
+          const options = await memberSelect.locator('option').all();
+          expect(options.length).toBeGreaterThan(1); // At least "اختر العضو..." + 1 member
+          
+          // Amount field validation
+          const amountInput = page.locator('input[label="قيمة المعونة (ر.س)"]');
+          await expect(amountInput).toHaveAttribute('min', '500');
+          
+          // Status options
+          const statusSelect = page.locator('select[label="حالة المعونة"]');
+          for (const status of MARRIAGE_AID_STATUSES) {
+            await expect(statusSelect.locator(`option[value="${status}"]`)).toBeVisible();
+          }
+          
+          // Disbursement date disabled for non-تم الصرف statuses
+          const disbursementInput = page.locator('input[label="تاريخ الصرف"]');
+          await expect(disbursementInput).toBeDisabled();
+          
+          await closeModal(page);
+        });
+
+        test('should validate required fields', async ({ page }) => {
+          if (user.role !== 'مدير الصندوق') {
+            test.skip();
+          }
+          
+          await openAddModal(page);
+          
+          // Try submit without filling
+          await page.click('button:has-text("حفظ المعونة")');
+          
+          // Should show error for member selection
+          await expect(page.locator('text=يرجى اختيار العضو المستفيد')).toBeVisible();
+          
+          // Select member but no amount
+          const firstMember = await page.locator('select[label="اختيار العضو"] option').nth(1).getAttribute('value');
+          await page.selectOption('select[label="اختيار العضو"]', firstMember);
+          await page.click('button:has-text("حفظ المعونة")');
+          
+          // Test negative amount
+          await page.fill('input[label="قيمة المعونة (ر.س)"]', '-100');
+          await page.click('button:has-text("حفظ المعونة")');
+          await expect(page.locator('text=لا يجوز أن يكون المبلغ سالباً')).toBeVisible();
+          
+          await closeModal(page);
+        });
+
+        test('should enable disbursement date when status is "تم الصرف"', async ({ page }) => {
+          if (user.role !== 'مدير الصندوق') {
+            test.skip();
+          }
+          
+          await openAddModal(page);
+          
+          const disbursementInput = page.locator('input[label="تاريخ الصرف"]');
+          await expect(disbursementInput).toBeDisabled();
+          
+          await page.selectOption('select[label="حالة المعونة"]', 'تم الصرف');
+          await expect(disbursementInput).toBeEnabled();
+          
+          await page.selectOption('select[label="حالة المعونة"]', 'مستحقة');
+          await expect(disbursementInput).toBeDisabled();
+          
+          await closeModal(page);
+        });
+
+        test('should create marriage aid successfully', async ({ page }) => {
+          if (user.role !== 'مدير الصندوق') {
+            test.skip();
+          }
+          
+          const testData = createTestMarriageAid({
+            memberName: 'أحمد محمد',
+            amount: 15000,
+            dueDate: '2026-12-20',
+            status: 'مستحقة',
+            notes: 'اختبار آلي - إنشاء جديد',
+          });
+          
+          await openAddModal(page);
+          await fillMarriageAidForm(page, testData);
+          await submitMarriageAidForm(page);
+          
+          // Verify toast notification
+          await expect(page.locator('text=تم تسجيل معونة الزواج')).toBeVisible({ timeout: 5000 });
+          
+          // Verify it appears in the list
+          await expect(page.locator(`text=${testData.memberName}`)).toBeVisible();
+          await expect(page.locator(`text=15,000`).first()).toBeVisible();
+        });
+
+        test('should create marriage aid with disbursement date when status is تم الصرف', async ({ page }) => {
+          if (user.role !== 'مدير الصندوق') {
+            test.skip();
+          }
+          
+          const testData = createTestMarriageAid({
+            memberName: 'فاطمة علي',
+            amount: 20000,
+            dueDate: '2026-12-25',
+            status: 'تم الصرف',
+            disbursementDate: '2026-12-25',
+            notes: 'اختبار آلي - تم الصرف',
+          });
+          
+          await openAddModal(page);
+          await fillMarriageAidForm(page, testData);
+          await submitMarriageAidForm(page);
+          
+          await expect(page.locator('text=تم تسجيل معونة الزواج')).toBeVisible({ timeout: 5000 });
+          await expect(page.locator(`text=فاطمة علي`)).toBeVisible();
+        });
+      });
+
+      // ========================================================================
+      // VIEW DETAILS MODAL
+      // ========================================================================
+      
+      test.describe('View Details Modal', () => {
+        test.beforeEach(async ({ page }) => {
+          if (user.role !== 'مدير الصندوق') {
+            test.skip();
+          }
+          // Create a test record first
+          const testData = createTestMarriageAid({
+            memberName: 'أحمد محمد',
+            amount: 12000,
+            dueDate: '2026-12-30',
+            status: 'مستحقة',
+            notes: 'اختبار آلي - عرض التفاصيل',
+          });
+          await openAddModal(page);
+          await fillMarriageAidForm(page, testData);
+          await submitMarriageAidForm(page);
+          await expect(page.locator('text=تم تسجيل معونة الزواج')).toBeVisible({ timeout: 5000 });
+        });
+
+        test('should open details modal when clicking eye icon', async ({ page }) => {
+          // Click eye icon on first row
+          await page.locator('button[title="عرض تفاصيل المساعدة"]').first().click();
+          
+          await expect(page.locator('text=تفاصيل معونة الزواج')).toBeVisible();
+          await expect(page.locator('text=أحمد محمد')).toBeVisible();
+          
+          // Verify detail fields
+          await expect(page.locator('text=اسم العضو:')).toBeVisible();
+          await expect(page.locator('text=رقم الهوية:')).toBeVisible();
+          await expect(page.locator('text=تاريخ الميلاد:')).toBeVisible();
+          await expect(page.locator('text=المبلغ المخصص:')).toBeVisible();
+          await expect(page.locator('text=تاريخ الاستحقاق:')).toBeVisible();
+          await expect(page.locator('text=تاريخ الدفع / الصرف:')).toBeVisible();
+          await expect(page.locator('text=حالة المساعدة:')).toBeVisible();
+          await expect(page.locator('text=الملاحظات')).toBeVisible();
+          
+          // Close modal
+          await page.click('button:has-text("إغلاق")');
+          await expect(page.locator('text=تفاصيل معونة الزواج')).toBeHidden();
+        });
+
+        test('should show correct status indicator colors', async ({ page }) => {
+          await page.locator('button[title="عرض تفاصيل المساعدة"]').first().click();
+          
+          const statusIndicator = page.locator('text=مستحقة').first();
+          await expect(statusIndicator).toBeVisible();
+          
+          await page.click('button:has-text("إغلاق")');
+        });
+      });
+
+      // ========================================================================
+      // DISBURSE AID (اعتماد الصرف)
+      // ========================================================================
+      
+      test.describe('Disburse Aid (اعتماد الصرف)', () => {
+        test.beforeEach(async ({ page }) => {
+          if (user.role !== 'مدير الصندوق') {
+            test.skip();
+          }
+          const testData = createTestMarriageAid({
+            memberName: 'فاطمة علي',
+            amount: 18000,
+            dueDate: '2026-12-28',
+            status: 'مستحقة',
+            notes: 'اختبار آلي - اعتماد الصرف',
+          });
+          await openAddModal(page);
+          await fillMarriageAidForm(page, testData);
+          await submitMarriageAidForm(page);
+          await expect(page.locator('text=تم تسجيل معونة الزواج')).toBeVisible({ timeout: 5000 });
+        });
+
+        test('should show "اعتماد الصرف" button for non-disbursed aids', async ({ page }) => {
+          // Should see "اعتماد الصرف" button for مستحقة status
+          await expect(page.locator('button:has-text("اعتماد الصرف")').first()).toBeVisible();
+        });
+
+        test('should hide "اعتماد الصرف" button for already disbursed aids', async ({ page }) => {
+          // Create a disbursed aid
+          const testData = createTestMarriageAid({
+            memberName: 'محمد سعيد',
+            amount: 25000,
+            dueDate: '2026-12-20',
+            status: 'تم الصرف',
+            disbursementDate: '2026-12-20',
+            notes: 'اختبار آلي - مصروف مسبقاً',
+          });
+          await openAddModal(page);
+          await fillMarriageAidForm(page, testData);
+          await submitMarriageAidForm(page);
+          await expect(page.locator('text=تم تسجيل معونة الزواج')).toBeVisible({ timeout: 5000 });
+          
+          // Should NOT see "اعتماد الصرف" for this record
+          const disburseButtons = page.locator('button:has-text("اعتماد الصرف")');
+          const count = await disburseButtons.count();
+          // Only the first record (مستحقة) should have the button
+          expect(count).toBe(1);
+        });
+
+        test('should change status to تم الصرف when clicking اعتماد الصرف', async ({ page }) => {
+          await page.locator('button:has-text("اعتماد الصرف")').first().click();
+          
+          // Should show success toast
+          await expect(page.locator('text=تم اعتماد صرف المعونة')).toBeVisible({ timeout: 5000 });
+          
+          // Status should change
+          await expect(page.locator('text=تم الصرف')).toBeVisible();
+          
+          // "اعتماد الصرف" button should disappear for this record
+          await expect(page.locator('button:has-text("اعتماد الصرف")')).toBeHidden({ timeout: 2000 });
+        });
+      });
+
+      // ========================================================================
+      // SEARCH & FILTER
+      // ========================================================================
+      
+      test.describe('Search & Filter', () => {
+        test.beforeEach(async ({ page }) => {
+          if (user.role !== 'مدير الصندوق') {
+            test.skip();
+          }
+          // Create multiple test records
+          for (const member of [
+            { name: 'أحمد محمد', nationalId: '1010101010' },
+            { name: 'فاطمة علي', nationalId: '2020202020' },
+            { name: 'محمد سعيد', nationalId: '3030303030' },
+          ]) {
+            const testData = createTestMarriageAid({
+              memberName: member.name,
+              nationalId: member.nationalId,
+              amount: 10000,
+              dueDate: '2026-12-15',
+              status: 'مستحقة',
+              notes: `اختبار آلي - ${member.name}`,
+            });
+            await openAddModal(page);
+            await fillMarriageAidForm(page, testData);
+            await submitMarriageAidForm(page);
+            await expect(page.locator('text=تم تسجيل معونة الزواج')).toBeVisible({ timeout: 5000 });
+          }
+        });
+
+        test('should filter by member name', async ({ page }) => {
+          await page.fill('input[placeholder="بحث باسم العضو أو رقم الهوية..."]', 'أحمد');
+          
+          await expect(page.locator('text=أحمد محمد')).toBeVisible();
+        });
+
+        test('should filter by national ID', async ({ page }) => {
+          await page.fill('input[placeholder="بحث باسم العضو أو رقم الهوية..."]', '2020202020');
+          
+          await expect(page.locator('text=فاطمة علي')).toBeVisible();
+        });
+
+        test('should filter by status', async ({ page }) => {
+          await page.selectOption('select[value="all"]', 'مستحقة');
+          
+          // All visible records should have مستحقة status
+          const statusElements = page.locator('text=مستحقة');
+          await expect(statusElements.first()).toBeVisible();
+        });
+
+        test('should show "لا توجد سجلات مطابقة" for no results', async ({ page }) => {
+          await page.fill('input[placeholder="بحث باسم العضو أو رقم الهوية..."]', 'غيرموجود');
+          
+          await expect(page.locator('text=لا توجد سجلات مطابقة لمعايير البحث')).toBeVisible();
+        });
+
+        test('should clear search when clearing input', async ({ page }) => {
+          await page.fill('input[placeholder="بحث باسم العضو أو رقم الهوية..."]', 'أحمد');
+          await expect(page.locator('text=أحمد محمد')).toBeVisible();
+          
+          await page.fill('input[placeholder="بحث باسم العضو أو رقم الهوية..."]', '');
+          // All records should be visible again
+        });
+      });
+
+      // ========================================================================
+      // MOBILE RESPONSIVE LAYOUT
+      // ========================================================================
+      
+      test.describe('Mobile Responsive Layout', () => {
+        test('should show mobile cards layout on mobile viewport', async ({ page }) => {
+          if (viewportName !== 'mobile') {
+            test.skip();
+          }
+          
+          // Should show card layout instead of table
+          await expect(page.locator('div.md\\:hidden')).toBeVisible();
+          await expect(page.locator('div.hidden.md\\:block')).toBeHidden();
+        });
+
+        test('should show table layout on desktop viewport', async ({ page }) => {
+          if (viewportName !== 'desktop') {
+            test.skip();
+          }
+          
+          await expect(page.locator('div.hidden.md\\:block')).toBeVisible();
+          await expect(page.locator('div.md\\:hidden')).toBeHidden();
+        });
+
+        test('mobile cards should have all action buttons', async ({ page }) => {
+          if (viewportName !== 'mobile') {
+            test.skip();
+          }
+          
+          // Check mobile card structure
+          const mobileCard = page.locator('div.md\\:hidden').first();
+          await expect(mobileCard).toBeVisible();
+          
+          // Should have view details button
+          await expect(mobileCard.locator('button:has-text("عرض التفاصيل")')).toBeVisible();
+          
+          // Should have disburse button for non-disbursed
+          if (user.role === 'مدير الصندوق') {
+            await expect(mobileCard.locator('button:has-text("اعتماد الصرف")')).toBeVisible();
+          }
+        });
+
+        test('modal should be responsive on mobile', async ({ page }) => {
+          if (viewportName !== 'mobile') {
+            test.skip();
+          }
+          
+          await openAddModal(page);
+          
+          // Modal should fit mobile screen
+          const modal = page.locator('[role="dialog"]');
+          await expect(modal).toBeVisible();
+          
+          // Form fields should be stacked vertically
+          await expect(page.locator('label:has-text("اختيار العضو")')).toBeVisible();
+          
+          await closeModal(page);
+        });
+      });
+
+      // ========================================================================
+      // GROUP LEADER RESTRICTIONS
+      // ========================================================================
+      
+      test.describe('Group Leader Permissions', () => {
+        test('should only show members from own group', async ({ page }) => {
+          if (user.role !== 'رئيس المجموعة') {
+            test.skip();
+          }
+          
+          // Should only see marriage aids for members in their group
+          // Group leader should NOT see "تسجيل معونة جديدة" button
+          await expect(page.locator('button:has-text("تسجيل معونة جديدة")')).not.toBeVisible();
+          
+          // Should NOT see "اعتماد الصرف" buttons
+          await expect(page.locator('button:has-text("اعتماد الصرف")')).not.toBeVisible();
+        });
+
+        test('should not show add button for group leader', async ({ page }) => {
+          if (user.role !== 'رئيس المجموعة') {
+            test.skip();
+          }
+          
+          await expect(page.locator('button:has-text("تسجيل معونة جديدة")')).not.toBeVisible();
+        });
+
+        test('should not show disburse button for group leader', async ({ page }) => {
+          if (user.role !== 'رئيس المجموعة') {
+            test.skip();
+          }
+          
+          await expect(page.locator('button:has-text("اعتماد الصرف")')).not.toBeVisible();
+        });
+      });
+
+      // ========================================================================
+      // QITTA MANAGER RESTRICTIONS
+      // ========================================================================
+      
+      test.describe('Qitta Manager Permissions', () => {
+        test('should not have access to marriage aid page', async ({ page }) => {
+          if (user.role !== 'مسؤول القطات') {
+            test.skip();
+          }
+          
+          // Qitta manager should be redirected or see empty state
+          // Depending on router protection
+          await expect(page.locator('text=ليس لديك صلاحية')).toBeVisible({ timeout: 5000 });
+        });
+      });
+
+      // ========================================================================
+      // TABLE/CARD INTERACTIONS
+      // ========================================================================
+      
+      test.describe('Table & Card Interactions', () => {
+        test.beforeEach(async ({ page }) => {
+          if (user.role !== 'مدير الصندوق') {
+            test.skip();
+          }
+          // Create test records
+          for (let i = 0; i < 2; i++) {
+            const testData = createTestMarriageAid({
+              memberName: ['أحمد محمد', 'فاطمة علي'][i],
+              nationalId: ['1010101010', '2020202020'][i],
+              amount: 10000 + i * 5000,
+              dueDate: '2026-12-20',
+              status: i === 0 ? 'مستحقة' : 'تم الصرف',
+              notes: `اختبار آلي - تفاعل ${i}`,
+            });
+            await openAddModal(page);
+            await fillMarriageAidForm(page, testData);
+            await submitMarriageAidForm(page);
+            await expect(page.locator('text=تم تسجيل معونة الزواج')).toBeVisible({ timeout: 5000 });
+          }
+        });
+
+        test('should navigate to member details when clicking member name', async ({ page }) => {
+          await page.locator('button:has-text("أحمد محمد")').first().click();
+          
+          // Should navigate to members page with member selected
+          await expect(page).toHaveURL(/\/members/);
+        });
+
+        test('should show correct currency formatting', async ({ page }) => {
+          // Amounts should be formatted with ر.س
+          await expect(page.locator('text=ر.س').first()).toBeVisible();
+          
+          // Numbers should have thousand separators
+          await expect(page.locator('text=10,000').first()).toBeVisible();
+          await expect(page.locator('text=15,000').first()).toBeVisible();
+        });
+
+        test('should show correct status badges', async ({ page }) => {
+          // مستحقة - info (blue)
+          // تم الصرف - success (green)
+          // قيد الانتظار - warning (amber)
+          
+          const statusElements = page.locator('text=مستحقة, text=تم الصرف, text=قيد الانتظار');
+          const count = await statusElements.count();
+          expect(count).toBeGreaterThan(0);
+        });
+      });
+
+      // ========================================================================
+      // EDGE CASES & ERROR HANDLING
+      // ========================================================================
+      
+      test.describe('Edge Cases', () => {
+        test('should handle form reset when reopening modal', async ({ page }) => {
+          if (user.role !== 'مدير الصندوق') {
+            test.skip();
+          }
+          
+          await openAddModal(page);
+          
+          // Fill some data
+          const firstMember = await page.locator('select[label="اختيار العضو"] option').nth(1).getAttribute('value');
+          await page.selectOption('select[label="اختيار العضو"]', firstMember);
+          await page.fill('input[label="قيمة المعونة (ر.س)"]', '9999');
+          await page.fill('textarea[label="ملاحظات"]', 'ملاحظة اختبار');
+          
+          await closeModal(page);
+          
+          // Reopen - should be reset
+          await openAddModal(page);
+          
+          // Member should be reset to first option
+          await expect(page.locator('select[label="اختيار العضو"]')).toHaveValue('');
+          // Amount should be reset to default (5000)
+          await expect(page.locator('input[label="قيمة المعونة (ر.س)"]')).toHaveValue('5000');
+          // Notes should be empty
+          await expect(page.locator('textarea[label="ملاحظات"]')).toHaveValue('');
+          
+          await closeModal(page);
+        });
+
+        test('should handle rapid status changes', async ({ page }) => {
+          if (user.role !== 'مدير الصندوق') {
+            test.skip();
+          }
+          
+          await openAddModal(page);
+          
+          // Rapidly change status
+          await page.selectOption('select[label="حالة المعونة"]', 'مستحقة');
+          await page.selectOption('select[label="حالة المعونة"]', 'تم الصرف');
+          await page.selectOption('select[label="حالة المعونة"]', 'قيد الانتظار');
+          await page.selectOption('select[label="حالة المعونة"]', 'مستحقة');
+          
+          // Disbursement date should follow status
+          const disbursementInput = page.locator('input[label="تاريخ الصرف"]');
+          await expect(disbursementInput).toBeDisabled();
+          
+          await closeModal(page);
+        });
+      });
+
+      // ========================================================================
+      // ACCESSIBILITY
+      // ========================================================================
+      
+      test.describe('Accessibility', () => {
+        test('should have proper ARIA labels', async ({ page }) => {
+          // Search input
+          await expect(page.locator('input[placeholder="بحث باسم العضو أو رقم الهوية..."]')).toHaveAttribute('type', 'text');
+          
+          // Selects should have labels
+          await expect(page.locator('label:has-text("اختيار العضو")')).toBeVisible();
+        });
+
+        test('should be keyboard navigable', async ({ page }) => {
+          // Tab through modal
+          await openAddModal(page);
+          
+          // Focus should be trapped in modal
+          await page.keyboard.press('Tab');
+          await page.keyboard.press('Tab');
+          
+          // Should be able to reach all form elements
+          await page.keyboard.press('Tab');
+          await page.keyboard.press('Tab');
+          
+          await closeModal(page);
+        });
+
+        test('should have proper color contrast for status indicators', async ({ page }) => {
+          // Status indicators should use semantic colors
+          const statusIndicators = page.locator('[class*="StatusIndicator"]');
+          await expect(statusIndicators.first()).toBeVisible();
+        });
+      });
+    });
+  }
+}
+
+// ============================================================================
+// GLOBAL SETUP & TEARDOWN
+// ============================================================================
+
+test.beforeAll(async () => {
+  console.log('🚀 Starting Marriage Aid comprehensive tests...');
+});
+
+test.afterAll(async () => {
+  console.log('✅ All Marriage Aid tests completed');
+});

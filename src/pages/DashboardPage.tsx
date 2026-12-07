@@ -18,6 +18,8 @@ import {
   UserPlus,
   ClipboardList,
   ArrowRight,
+  BarChart2,
+  PieChart,
 } from 'lucide-react';
 import {
   Expense,
@@ -29,18 +31,22 @@ import {
   SystemUser,
   YearConfig,
 } from '../types';
-import { PageHeader, StatCard, StatusIndicator } from '../components/ui/SharedUI';
+import { PageHeader, StatCard, StatusIndicator, EmptyState } from '../components/ui/SharedUI';
 import {
   RevenueExpenseChart,
   SubscriptionDonutChart,
+  ExpenseCategoryChart,
+  CollectionPerformanceChart,
 } from '../components/charts/DashboardCharts';
 import {
   addCurrency,
   buildMonthlyFinancialSeries,
+  buildCollectionPerformanceSeries,
   computeMemberYearTotals,
   createDefaultSubscription,
   formatCurrency,
   getDefaultActiveYear,
+  isEligibleForFund,
   isFutureScheduledYear,
   isSubscriptionRowOverdue,
   subtractCurrency,
@@ -80,14 +86,17 @@ export function DashboardPage({
       ? members.filter((m) => m.groupId === currentUser.groupId)
       : members;
 
-  const scopedMemberIds = new Set(scopedMembers.map((m) => m.id));
+  // Eligible members for fund (15+ years old)
+  const eligibleMembers = scopedMembers.filter((m) => isEligibleForFund(m.birthDate));
+
+  const eligibleMemberIds = new Set(eligibleMembers.map((m) => m.id));
   const scopedPayments = isGroupLeader
-    ? payments.filter((p) => scopedMemberIds.has(p.memberId))
+    ? payments.filter((p) => eligibleMemberIds.has(p.memberId))
     : payments;
 
   // Dynamic subscription calculations for selectedYear
   const memberYearRows = useMemo(() => {
-    return scopedMembers.map((m) => {
+    return eligibleMembers.map((m) => {
       const sub =
         subscriptions.find((s) => s.memberId === m.id && s.year === selectedYear) ??
         (activeConfig ? createDefaultSubscription(m.id, activeConfig.year) : undefined);
@@ -211,18 +220,39 @@ export function DashboardPage({
   );
   const recentlyAddedMembers = useMemo(
     () =>
-      [...scopedMembers]
+      [...eligibleMembers]
         .sort((a, b) => {
           const dateCmp = b.joinDate.localeCompare(a.joinDate);
           return dateCmp !== 0 ? dateCmp : b.serial - a.serial;
         })
         .slice(0, 5),
-    [scopedMembers]
+    [eligibleMembers]
   );
 
   const monthlySeries = useMemo(
     () => buildMonthlyFinancialSeries(scopedPayments, isGroupLeader ? [] : expenses, selectedYear),
     [scopedPayments, expenses, selectedYear, isGroupLeader]
+  );
+
+  // Collection performance data
+  const collectionSeries = useMemo(
+    () => buildCollectionPerformanceSeries(eligibleMembers, scopedPayments, subscriptions, yearConfigs, selectedYear),
+    [eligibleMembers, scopedPayments, subscriptions, yearConfigs, selectedYear]
+  );
+
+  // Expense categories data
+  const expenseCategories = useMemo(
+    () => {
+      const scopedExpenses = isGroupLeader ? [] : yearScopedExpenses;
+      const categoryMap = new Map<string, number>();
+      scopedExpenses.forEach(e => {
+        categoryMap.set(e.category, (categoryMap.get(e.category) || 0) + e.amount);
+      });
+      return Array.from(categoryMap.entries())
+        .map(([category, amount]) => ({ category, amount }))
+        .sort((a, b) => b.amount - a.amount);
+    },
+    [yearScopedExpenses, isGroupLeader]
   );
 
   const allShortcuts: {
@@ -421,11 +451,23 @@ export function DashboardPage({
       )}
 
       {/* Charts Section */}
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
+      <div className="grid grid-cols-1 lg:grid-cols-4 gap-5">
+        {/* Revenue & Expenses - full width on mobile, half on lg */}
         <div className="lg:col-span-2">
           <RevenueExpenseChart data={monthlySeries} year={selectedYear} />
         </div>
-        <div>
+        {/* Collection Performance */}
+        <div className="lg:col-span-1">
+          <CollectionPerformanceChart data={collectionSeries} year={selectedYear} />
+        </div>
+        {/* Expense Categories - only for admin (not group leaders) */}
+        {!isGroupLeader && (
+          <div className="lg:col-span-1">
+            <ExpenseCategoryChart items={expenseCategories} />
+          </div>
+        )}
+        {/* Subscription Donut */}
+        <div className="lg:col-span-1 lg:col-start-4">
           <SubscriptionDonutChart
             paidCount={paidMembersCount}
             partialCount={partialCount}

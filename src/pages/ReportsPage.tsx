@@ -30,6 +30,7 @@ import {
   getDefaultActiveYear,
   getTodayArabicDate,
   getTodayIsoDate,
+  isEligibleForFund,
   isFutureScheduledYear,
   isSubscriptionRowOverdue,
   subtractCurrency,
@@ -137,21 +138,17 @@ export function ReportsPage({
       const matchGrp = effectiveGroupId === 'all' || m.groupId === effectiveGroupId;
       const matchMem = selectedMemberId === 'all' || m.id === selectedMemberId;
       const matchStatus = statusFilter === 'all' || m.subscriptionStatus === statusFilter;
-      return matchGrp && matchMem && matchStatus;
+      const matchAge = isEligibleForFund(m.birthDate); // Only 15+ years for fund
+      return matchGrp && matchMem && matchStatus && matchAge;
     });
   }, [members, effectiveGroupId, selectedMemberId, statusFilter]);
 
   const memberIdsInScope = useMemo(() => {
     return new Set(
-      members
-        .filter((m) => {
-          const matchGrp = effectiveGroupId === 'all' || m.groupId === effectiveGroupId;
-          const matchMem = selectedMemberId === 'all' || m.id === selectedMemberId;
-          return matchGrp && matchMem;
-        })
+      scopedMembers
         .map((m) => m.id)
     );
-  }, [members, effectiveGroupId, selectedMemberId]);
+  }, [scopedMembers]);
 
   const inDateRange = (dateStr: string) => {
     if (!dateStr || dateStr === '—') return true;

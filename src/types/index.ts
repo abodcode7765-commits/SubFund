@@ -14,6 +14,20 @@ export type PageId =
   | 'audit-logs'
   | 'cash-transactions';
 
+export type CustomPermissionId = string & { readonly __brand: unique symbol };
+
+export interface CustomPermission {
+  id: string;
+  key: CustomPermissionId;
+  name: string;
+  description: string;
+  createdAt: string;
+  createdBy: string;
+  isSystem: boolean; // false for custom, true for built-in
+  // Which roles can be granted this permission
+  availableForRoles: UserRole[];
+}
+
 export type SubscriptionStatus = 'مسدد' | 'متأخر' | 'مسدد جزئياً';
 export type MonthCellStatus = 'paid' | 'overdue' | 'partial' | 'upcoming';
 export type MemberStatus = 'نشط' | 'موقوف';
@@ -61,7 +75,7 @@ export interface YearConfig {
 export interface MemberYearSubscription {
   memberId: string;
   year: number;
-  foundingStatus: 'paid' | 'overdue' | 'partial';
+  foundingStatus: 'paid' | 'overdue' | 'partial' | 'upcoming';
   foundingPaidAmount: number;
   months: MonthCellStatus[];
   monthPaidAmounts?: number[];
@@ -100,6 +114,7 @@ export interface QittaParticipant {
   shareAmount: number;
   paidAmount: number;
   status: QittaParticipantStatus;
+  groupId: string;
 }
 
 export type QittaStatus = 'مكتملة' | 'قيد التحصيل' | 'جديدة';
@@ -170,15 +185,8 @@ export interface SystemUser {
   password?: string;
 }
 
-export interface SessionUser {
+export interface SessionUser extends SystemUser {
   uid: string;
-  name: string;
-  username: string;
-  role: UserRole;
-  groupId: string | null;
-  groupName: string;
-  permissions: PageId[];
-  status: 'نشط' | 'معطل';
   mustChangePassword?: boolean;
 }
 
@@ -229,6 +237,7 @@ export interface CashTransaction {
   recordedBy?: string;
   idempotencyKey: string;
   createdAt: any;
+  runningBalanceHalalas?: number;
 }
 
 export interface AuditLog {

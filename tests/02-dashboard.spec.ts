@@ -2,13 +2,8 @@ import { test, expect } from '@playwright/test';
 
 test.describe('Dashboard Page', () => {
   test.beforeEach(async ({ page }) => {
-    await page.goto('/login');
-    await page.waitForLoadState('networkidle');
-    await page.locator('#login-username').fill('m.mohsen');
-    await page.locator('#login-password').fill('password123');
-    await page.locator('button[type="submit"]').click();
-    await page.waitForURL('**/dashboard', { timeout: 30000 });
-    await page.waitForLoadState('networkidle');
+    await page.goto('/dashboard');
+    await page.waitForLoadState('domcontentloaded');
     await page.waitForTimeout(2000);
   });
 
@@ -57,13 +52,8 @@ test.describe('Dashboard Page', () => {
 
 test.describe('Dashboard - Mobile Bottom Nav', () => {
   test.beforeEach(async ({ page }) => {
-    await page.goto('/login');
-    await page.waitForLoadState('networkidle');
-    await page.locator('#login-username').fill('m.mohsen');
-    await page.locator('#login-password').fill('password123');
-    await page.locator('button[type="submit"]').click();
-    await page.waitForURL('**/dashboard', { timeout: 30000 });
-    await page.waitForLoadState('networkidle');
+    await page.goto('/dashboard');
+    await page.waitForLoadState('domcontentloaded');
     await page.waitForTimeout(2000);
   });
 

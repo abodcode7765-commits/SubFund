@@ -22,6 +22,7 @@ import { EmptyState, PageHeader, StatCard, StatusIndicator } from '../components
 import {
   addCurrency,
   formatCurrency,
+  isEligibleForFund,
 } from '../utils/formatters';
 
 export function OverduePage({
@@ -47,15 +48,18 @@ export function OverduePage({
       ? members.filter((m) => m.groupId === currentUser.groupId)
       : members;
 
+  // Eligible members for fund (15+ years old)
+  const eligibleMembers = scopedMembers.filter((m) => isEligibleForFund(m.birthDate));
+
   const [yearFilter, setYearFilter] = useState<string>('all');
   const [groupFilter, setGroupFilter] = useState<string>('all');
   const [statusFilter, setStatusFilter] = useState<string>('all');
   const [memberSearch, setMemberSearch] = useState<string>('');
 
-  // Get overdue dues for scoped members
-  const scopedMemberIds = new Set(scopedMembers.map(m => m.id));
+  // Get overdue dues for eligible members only
+  const eligibleMemberIds = new Set(eligibleMembers.map(m => m.id));
   const overdueDues = dues.filter(d => 
-    scopedMemberIds.has(d.memberId) &&
+    eligibleMemberIds.has(d.memberId) &&
     d.amountRemaining > 0 &&
     d.status !== 'paid' &&
     d.status !== 'upcoming'
@@ -76,7 +80,7 @@ export function OverduePage({
     }>();
 
     for (const due of overdueDues) {
-      const member = scopedMembers.find(m => m.id === due.memberId);
+      const member = eligibleMembers.find(m => m.id === due.memberId);
       if (!member) continue;
 
       const key = `${due.memberId}_${due.year}`;

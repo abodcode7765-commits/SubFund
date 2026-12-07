@@ -9,35 +9,44 @@ import {
   Search,
   Info,
 } from 'lucide-react';
-import { MarriageAid, MarriageAidStatus, Member } from '../types';
+import { MarriageAid, MarriageAidStatus, Member, SystemUser } from '../types';
 import { Modal, PageHeader, StatCard, StatusIndicator } from '../components/ui/SharedUI';
 import {
   addCurrency,
   formatCurrency,
   getTodayIsoDate,
+  isEligibleForFund,
   subtractCurrency,
 } from '../utils/formatters';
 
 export function MarriageAidPage({
   marriageAids,
   members,
+  currentUser,
   onAddMarriageAid,
   onDisburseAid,
   onSelectMember,
 }: {
   marriageAids: MarriageAid[];
   members: Member[];
+  currentUser: SystemUser;
   onAddMarriageAid: (aid: Omit<MarriageAid, 'id'>) => void;
   onDisburseAid: (aidId: string) => void;
   onSelectMember: (memberId: string) => void;
 }) {
+  const isGroupLeader = currentUser.role === 'رئيس المجموعة';
+  const groupLeaderGroupId = isGroupLeader ? currentUser.groupId : undefined;
+
+  // Eligible members for marriage aid (15+ years old)
+  const eligibleMembers = members.filter((m) => isEligibleForFund(m.birthDate));
+
   const [modalOpen, setModalOpen] = useState(false);
   const [detailAid, setDetailAid] = useState<MarriageAid | null>(null);
 
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<'all' | MarriageAidStatus>('all');
 
-  const [memberId, setMemberId] = useState(members[0]?.id ?? '');
+  const [memberId, setMemberId] = useState(eligibleMembers[0]?.id ?? '');
   const [amount, setAmount] = useState(5000);
   const [dueDate, setDueDate] = useState(getTodayIsoDate());
   const [disbursementDate, setDisbursementDate] = useState('');
@@ -48,6 +57,13 @@ export function MarriageAidPage({
   const filteredAids = useMemo(() => {
     const q = search.trim().toLowerCase();
     return marriageAids.filter((aid) => {
+      // Group leader restriction: only show marriage aids from their group members
+      if (groupLeaderGroupId) {
+        const member = members.find((m) => m.id === aid.memberId);
+        if (!member || member.groupId !== groupLeaderGroupId) {
+          return false;
+        }
+      }
       const matchSearch =
         !q ||
         aid.memberName.toLowerCase().includes(q) ||
@@ -55,7 +71,7 @@ export function MarriageAidPage({
       const matchStatus = statusFilter === 'all' || aid.status === statusFilter;
       return matchSearch && matchStatus;
     });
-  }, [marriageAids, search, statusFilter]);
+  }, [marriageAids, members, search, statusFilter, groupLeaderGroupId]);
 
   const totalAmount = useMemo(
     () => addCurrency(...filteredAids.map((a) => a.amount)),
@@ -439,11 +455,18 @@ export function MarriageAidPage({
                 onChange={(e) => setMemberId(e.target.value)}
                 className="w-full h-11 px-3.5 rounded-xl border border-slate-200 text-sm focus:outline-none focus:border-[#2878C8]"
               >
-                {members.map((m) => (
-                  <option key={m.id} value={m.id}>
-                    {m.name}
-                  </option>
-                ))}
+                {eligibleMembers.length === 0 ? (
+                  <option value="" disabled>لا يوجد أعضاء مؤهلين (العمر أقل من 15 سنة)</option>
+                ) : (
+                  <>
+                    <option value="" disabled>اختر العضو...</option>
+                    {eligibleMembers.map((m) => (
+                      <option key={m.id} value={m.id}>
+                        {m.name}
+                      </option>
+                    ))}
+                  </>
+                )}
               </select>
             </div>
 

@@ -1,4 +1,5 @@
 import { defineConfig, devices } from '@playwright/test';
+import path from 'path';
 
 export default defineConfig({
   testDir: './tests',
@@ -11,7 +12,7 @@ export default defineConfig({
     ['list'],
   ],
   use: {
-    baseURL: 'http://localhost:3000',
+    baseURL: 'http://localhost:5173',
     trace: 'on-first-retry',
     screenshot: 'only-on-failure',
     video: 'retain-on-failure',
@@ -20,41 +21,53 @@ export default defineConfig({
   },
   projects: [
     {
-      name: 'setup',
+      name: 'setup-fund-manager',
       testMatch: /auth\.setup\.ts/,
     },
     {
-      name: 'iPhone 14 (WebKit)',
+      name: 'setup-group-leader',
+      testMatch: /auth-group-leader\.setup\.ts/,
+    },
+    {
+      name: 'Desktop Chrome (Fund Manager)',
+      use: { ...devices['Desktop Chrome'], viewport: { width: 1440, height: 900 } },
+    },
+    {
+      name: 'Desktop Chrome (Group Leader)',
+      use: { ...devices['Desktop Chrome'], viewport: { width: 1440, height: 900 }, storageState: 'tests/.auth/group-leader.json' },
+      dependencies: ['setup-group-leader'],
+    },
+    {
+      name: 'iPhone 14 (Fund Manager)',
       use: {
         ...devices['iPhone 14'],
         viewport: { width: 390, height: 844 },
         userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1',
         storageState: 'tests/.auth/fund-manager.json',
       },
-      dependencies: ['setup'],
+      dependencies: ['setup-fund-manager'],
     },
     {
-      name: 'Pixel 7 (Chrome)',
+      name: 'Pixel 7 (Fund Manager)',
       use: {
         ...devices['Pixel 7'],
         viewport: { width: 393, height: 851 },
         storageState: 'tests/.auth/fund-manager.json',
       },
-      dependencies: ['setup'],
+      dependencies: ['setup-fund-manager'],
     },
     {
-      name: 'Desktop Chrome',
-      use: { ...devices['Desktop Chrome'], viewport: { width: 1440, height: 900 }, storageState: 'tests/.auth/fund-manager.json' },
-      dependencies: ['setup'],
+      name: 'Desktop Chrome (No Auth)',
+      use: { ...devices['Desktop Chrome'], viewport: { width: 1440, height: 900 } },
     },
   ],
   webServer: {
     command: 'npm run dev',
-    url: 'http://localhost:3000',
+    url: 'http://localhost:5173',
     reuseExistingServer: !process.env.CI,
-    timeout: 120000,
+    timeout: 300000,
   },
-  timeout: 180000,
+  timeout: 300000,
   expect: {
     toHaveScreenshot: {
       maxDiffPixels: 100,

@@ -57,36 +57,71 @@ export async function adminResetPassword(
     const temporaryPassword = options?.temporaryPassword || generateTemporaryPassword(12);
     const passwordHash = await hashPassword(temporaryPassword);
     const mustChangePassword = true;
+    const now = serverTimestamp();
     
-    // Update password hash and set force change flag
+    // Update password hash, set force change flag, AND mark sessions as revoked
     await updateDoc(userRef, {
       password_hash: passwordHash,
       must_change_password: mustChangePassword,
-      updated_at: serverTimestamp(),
+      updated_at: now,
+      // Mark all existing sessions as revoked by setting a timestamp
+      // The auth listener will check this and force logout
+      sessions_revoked_at: now,
     });
-    
-    // Invalidate all existing sessions for this user
-    const { collection, query, where, getDocs, writeBatch } = await import('firebase/firestore');
-    const sessionsRef = collection(db, 'sessions');
-    const sessionsQuery = query(sessionsRef, where('user_id', '==', targetUserId));
-    const sessionsSnap = await getDocs(sessionsQuery);
-    
-    if (!sessionsSnap.empty) {
-      const batch = writeBatch(db);
-      sessionsSnap.docs.forEach(docSnap => {
-        batch.update(docSnap.ref, { revoked_at: serverTimestamp() });
-      });
-      await batch.commit();
-    }
-    
-    // Log audit
-    await logPasswordRecoveryAudit(adminId, targetUserId, 'admin_reset', true);
     
     return { ok: true, temporaryPassword };
   } catch (error) {
     console.error('Admin reset password error:', error);
-    await logPasswordRecoveryAudit(adminId, targetUserId, 'admin_reset', false, error instanceof Error ? error.message : 'Unknown error');
     return { ok: false, error: 'فشل إعادة تعيين كلمة المرور' };
+  }
+}
+
+// Admin: Set specific password for user (admin chooses the password)
+export async function adminSetPassword(
+  adminId: string,
+  targetUserId: string,
+  newPassword: string
+): Promise<{ ok: boolean; error?: string }> {
+  try {
+    const userRef = doc(db, 'system_users', targetUserId);
+    const userSnap = await getDoc(userRef);
+    
+    if (!userSnap.exists()) {
+      return { ok: false, error: 'المستخدم غير موجود' };
+    }
+    
+    const userData = userSnap.data();
+    
+    // Prevent resetting last admin
+    if (userData.role === 'مدير الصندوق') {
+      // Could add check for other admins here
+    }
+    
+    if (userData.status === 'معطل') {
+      return { ok: false, error: 'لا يمكن تغيير كلمة مرور لحساب معطل' };
+    }
+    
+    // Validate new password strength
+    if (newPassword.length < 8) {
+      return { ok: false, error: 'كلمة المرور الجديدة يجب أن تكون 8 أحرف على الأقل' };
+    }
+    
+    const passwordHash = await hashPassword(newPassword);
+    const now = serverTimestamp();
+    
+    // Update password hash, clear force change flag, AND mark sessions as revoked
+    await updateDoc(userRef, {
+      password_hash: passwordHash,
+      must_change_password: false,
+      updated_at: now,
+      // Mark all existing sessions as revoked
+      sessions_revoked_at: now,
+    });
+    
+    return { ok: true };
+  } catch (error) {
+    console.error('Admin set password error:', error);
+    return { ok: false, error: 'فشل تعيين كلمة المرور' };
   }
 }
 

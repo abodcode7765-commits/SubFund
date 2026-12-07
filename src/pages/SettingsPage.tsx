@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useState, useRef } from 'react';
 import {
   Building2,
   CalendarCog,
@@ -20,11 +20,16 @@ import {
   XCircle,
   RotateCcw,
   Trash2,
+  Plus,
+  Edit2,
+  Shield,
+  KeySquare,
 } from 'lucide-react';
-import { FundSettings, Group, PageId, SystemUser, YearConfig } from '../types';
+import { FundSettings, Group, PageId, SystemUser, YearConfig, UserRole, CustomPermission } from '../types';
 import { PageHeader, Modal, ConfirmModal } from '../components/ui/SharedUI';
 import { formatCurrency, getDefaultActiveYear } from '../utils/formatters';
 import { useAuth } from '../contexts/AuthContext';
+import { firestoreService } from '../services/firestore';
 import { 
   createEncryptedBackupFile, 
   verifyAndDecryptBackup, 
@@ -36,6 +41,7 @@ import {
   BACKUP_COLLECTIONS,
   BackupCollection 
 } from '../services/backup';
+import { customPermissionsService, SYSTEM_PERMISSIONS } from '../services/customPermissions';
 
 export function SettingsPage({
   settings,
@@ -68,6 +74,10 @@ export function SettingsPage({
     yearConfigs.find((y) => y.year === selectedYear) ?? yearConfigs[0];
   const [foundingFee, setFoundingFee] = useState(activeYearCfg?.foundingFee ?? 100);
   const [monthlyFee, setMonthlyFee] = useState(activeYearCfg?.monthlyFee ?? 100);
+  const [monthsCount, setMonthsCount] = useState(activeYearCfg?.monthsCount ?? 12);
+
+  // Track if user is actively editing fees to prevent prop-sync conflicts
+  const isEditingFeesRef = useRef(false);
 
   const [currentPass, setCurrentPass] = useState('');
   const [newPass, setNewPass] = useState('');
@@ -78,6 +88,35 @@ export function SettingsPage({
   // Backup/Restore state
   const [backupPassword, setBackupPassword] = useState('');
   const [backupConfirmPassword, setBackupConfirmPassword] = useState('');
+
+  // Custom Permissions state
+  const [customPermissions, setCustomPermissions] = useState<CustomPermission[]>([]);
+  const [customPermsLoading, setCustomPermsLoading] = useState(false);
+  const [showCustomPermModal, setShowCustomPermModal] = useState(false);
+  const [editingCustomPerm, setEditingCustomPerm] = useState<CustomPermission | null>(null);
+  const [customPermName, setCustomPermName] = useState('');
+  const [customPermKey, setCustomPermKey] = useState('');
+  const [customPermDesc, setCustomPermDesc] = useState('');
+  const [customPermRoles, setCustomPermRoles] = useState<UserRole[]>([]);
+  const [customPermError, setCustomPermError] = useState('');
+
+  // Load custom permissions on mount
+  useEffect(() => {
+    loadCustomPermissions();
+  }, []);
+
+  const loadCustomPermissions = async () => {
+    try {
+      setCustomPermsLoading(true);
+      const perms = await customPermissionsService.list();
+      setCustomPermissions(perms);
+    } catch (error) {
+      console.error('Failed to load custom permissions:', error);
+      onNotify('فشل تحميل الصلاحيات المخصصة', 'warning');
+    } finally {
+      setCustomPermsLoading(false);
+    }
+  };
   const [backupPasswordVisible, setBackupPasswordVisible] = useState(false);
   const [isCreatingBackup, setIsCreatingBackup] = useState(false);
   const [backupError, setBackupError] = useState('');
@@ -95,54 +134,81 @@ export function SettingsPage({
   const [showRestoreConfirm, setShowRestoreConfirm] = useState(false);
   const [selectedCollections, setSelectedCollections] = useState<BackupCollection[]>([]);
 
-  useEffect(() => {
-    setForm(settings);
-  }, [settings]);
+  const prevSettingsRef = useRef<string>(JSON.stringify(settings));
+  const prevYearConfigsRef = useRef<string>(JSON.stringify(yearConfigs));
+  const [isSavingFees, setIsSavingFees] = useState(false);
 
+  // Sync local fee state ONLY when selectedYear changes (user switches year)
+  // NOT when yearConfigs prop changes (which would overwrite user input)
   useEffect(() => {
+    if (isEditingFeesRef.current) return; // Don't sync while user is typing
+    
     const found = yearConfigs.find((y) => y.year === selectedYear) ?? yearConfigs[0];
     if (found) {
       setFoundingFee(found.foundingFee);
       setMonthlyFee(found.monthlyFee);
+      setMonthsCount(found.monthsCount ?? 12);
     }
-  }, [selectedYear, yearConfigs]);
+  }, [selectedYear]); // Only depend on selectedYear, NOT yearConfigs
+
+  useEffect(() => {
+    const current = JSON.stringify(settings);
+    if (current !== prevSettingsRef.current) {
+      prevSettingsRef.current = current;
+      setForm(settings);
+    }
+  }, [settings]);
 
   const handleYearSelect = (yr: number) => {
     setSelectedYear(yr);
   };
 
-  const handleGeneralSubmit = (e: React.FormEvent) => {
+  const handleGeneralSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!form.fundName.trim() || !form.subName.trim() || !form.currency.trim()) {
-      onNotify('يرجى تعبئة اسم الصندوق والاسم الفرعي والعملة.', 'warning');
+    if (!form.fundName.trim() || !form.subName.trim()) {
+      onNotify('يرجى تعبئة اسم الصندوق والاسم الفرعي.', 'warning');
       return;
     }
-    onSaveSettings({
+    await onSaveSettings({
       ...form,
       fundName: form.fundName.trim(),
       subName: form.subName.trim(),
-      currency: form.currency.trim(),
+      currency: 'ر.س',
       city: form.city.trim(),
     });
   };
 
-  const handleFeesSubmit = (e: React.FormEvent) => {
+  const handleFeesSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (
       !Number.isFinite(foundingFee) ||
       !Number.isFinite(monthlyFee) ||
       foundingFee < 0 ||
-      monthlyFee <= 0
+      monthlyFee < 1
     ) {
       onNotify('يرجى إدخال قيم صحيحة للرسوم.', 'warning');
       return;
     }
-    onUpdateYearConfig({
-      year: selectedYear,
-      foundingFee,
-      monthlyFee,
-      monthsCount: activeYearCfg?.monthsCount ?? 12,
-    });
+    if (!Number.isFinite(monthsCount) || monthsCount < 1 || monthsCount > 12) {
+      onNotify('عدد الأشهر غير صحيح (يجب أن يكون بين 1 و 12).', 'warning');
+      return;
+    }
+    if (!yearConfigs.some(y => y.year === selectedYear)) {
+      onNotify('السنة المالية المحددة غير موجودة.', 'warning');
+      return;
+    }
+
+    setIsSavingFees(true);
+    try {
+      await onUpdateYearConfig({
+        year: selectedYear,
+        foundingFee,
+        monthlyFee,
+        monthsCount,
+      });
+    } finally {
+      setIsSavingFees(false);
+    }
   };
 
   const handlePasswordSubmit = async (e: React.FormEvent) => {
@@ -152,8 +218,8 @@ export function SettingsPage({
       setPassError('يرجى إدخال كلمة المرور الحالية.');
       return;
     }
-    if (newPass.trim().length < 6) {
-      setPassError('يجب أن تكون كلمة المرور الجديدة 6 خانات على الأقل.');
+    if (newPass.trim().length < 8) {
+      setPassError('يجب أن تكون كلمة المرور الجديدة 8 خانات على الأقل.');
       return;
     }
     if (newPass !== confirmPass) {
@@ -386,6 +452,106 @@ export function SettingsPage({
     }
   };
 
+  // Custom Permissions handlers
+  const openCreateCustomPermModal = () => {
+    setEditingCustomPerm(null);
+    setCustomPermName('');
+    setCustomPermKey('');
+    setCustomPermDesc('');
+    setCustomPermRoles([]);
+    setCustomPermError('');
+    setShowCustomPermModal(true);
+  };
+
+  const openEditCustomPermModal = (perm: CustomPermission) => {
+    setEditingCustomPerm(perm);
+    setCustomPermName(perm.name);
+    setCustomPermKey(perm.key);
+    setCustomPermDesc(perm.description);
+    setCustomPermRoles(perm.availableForRoles);
+    setCustomPermError('');
+    setShowCustomPermModal(true);
+  };
+
+  const handleCustomPermSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setCustomPermError('');
+    
+    if (!customPermName.trim()) {
+      setCustomPermError('يرجى إدخال اسم الصلاحية.');
+      return;
+    }
+    if (!customPermKey.trim()) {
+      setCustomPermError('يرجى إدخال مفتاح الصلاحية (معرف فريد).');
+      return;
+    }
+    if (!/^[a-z][a-z0-9_-]*$/.test(customPermKey)) {
+      setCustomPermError('مفتاح الصلاحية يجب أن يحتوي على حروف صغيرة وأرقام وشرطات فقط، ويبدأ بحرف.');
+      return;
+    }
+    if (customPermRoles.length === 0) {
+      setCustomPermError('يرجى اختيار دور واحد على الأقل.');
+      return;
+    }
+    if (!customPermDesc.trim()) {
+      setCustomPermError('يرجى إدخال وصف للصلاحية.');
+      return;
+    }
+
+    // Check for duplicate key
+    const existingPerm = customPermissions.find(p => 
+      p.key === customPermKey && p.id !== editingCustomPerm?.id
+    );
+    if (existingPerm) {
+      setCustomPermError('مفتاح الصلاحية مستخدم بالفعل.');
+      return;
+    }
+
+    // Check against system permissions
+    const systemKeys = SYSTEM_PERMISSIONS.map(p => p.key);
+    if (systemKeys.includes(customPermKey as any)) {
+      setCustomPermError('هذا المفتاح محجوز للصلاحيات النظامية.');
+      return;
+    }
+
+    try {
+      if (editingCustomPerm) {
+        await customPermissionsService.update(editingCustomPerm.id, {
+          name: customPermName.trim(),
+          key: customPermKey.trim() as any,
+          description: customPermDesc.trim(),
+          availableForRoles: customPermRoles,
+        });
+        onNotify('تم تحديث الصلاحية المخصصة بنجاح', 'success');
+      } else {
+        await customPermissionsService.create({
+          name: customPermName.trim(),
+          key: customPermKey.trim() as any,
+          description: customPermDesc.trim(),
+          availableForRoles: customPermRoles,
+          createdBy: authUser?.name ?? 'مدير النظام',
+          isSystem: false,
+        });
+        onNotify('تم إنشاء الصلاحية المخصصة بنجاح', 'success');
+      }
+      setShowCustomPermModal(false);
+      await loadCustomPermissions();
+    } catch (error) {
+      setCustomPermError('فشل حفظ الصلاحية: ' + (error instanceof Error ? error.message : 'خطأ غير معروف'));
+    }
+  };
+
+  const handleDeleteCustomPerm = async (permId: string) => {
+    if (!window.confirm('هل أنت متأكد من حذف هذه الصلاحية المخصصة؟')) return;
+    try {
+      await customPermissionsService.delete(permId);
+      onNotify('تم حذف الصلاحية المخصصة', 'success');
+      await loadCustomPermissions();
+    } catch (error) {
+      onNotify('فشل حذف الصلاحية: ' + (error instanceof Error ? error.message : 'خطأ غير معروف'), 'warning');
+    }
+  };
+
   return (
     <div className="space-y-6">
       <PageHeader
@@ -434,10 +600,9 @@ export function SettingsPage({
               <label className="block text-xs font-bold text-[#172B45] mb-1.5">العملة المعتمدة</label>
               <input
                 type="text"
-                required
-                value={form.currency}
-                onChange={(e) => setForm({ ...form, currency: e.target.value })}
-                className="w-full h-11 px-3.5 rounded-xl border border-slate-200 text-sm focus:outline-none focus:border-[#2878C8]"
+                value="ر.س"
+                readOnly
+                className="w-full h-11 px-3.5 rounded-xl border border-slate-200 text-sm bg-slate-50 text-slate-500 cursor-not-allowed"
               />
             </div>
             <div>
@@ -487,14 +652,14 @@ export function SettingsPage({
               className="w-full h-11 px-3.5 rounded-xl border border-slate-200 text-sm font-bold focus:outline-none focus:border-[#2878C8]"
             >
               {yearConfigs.map((y) => (
-                <option key={y.year} value={y.year}>
+                <option key={y.year} value={String(y.year)}>
                   السنة المالية {y.year}
                 </option>
               ))}
             </select>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
             <div>
               <label className="block text-xs font-bold text-[#172B45] mb-1.5">
                 رسوم التأسيس السنوية (ر.س)
@@ -503,7 +668,11 @@ export function SettingsPage({
                 type="number"
                 min={0}
                 value={foundingFee}
-                onChange={(e) => setFoundingFee(Number(e.target.value) || 0)}
+                onChange={(e) => {
+                  isEditingFeesRef.current = true;
+                  setFoundingFee(Number(e.target.value) || 0);
+                }}
+                onBlur={() => { isEditingFeesRef.current = false; }}
                 className="w-full h-11 px-3.5 rounded-xl border border-slate-200 text-sm font-bold tabular-nums focus:outline-none focus:border-[#2878C8]"
               />
             </div>
@@ -515,7 +684,31 @@ export function SettingsPage({
                 type="number"
                 min={1}
                 value={monthlyFee}
-                onChange={(e) => setMonthlyFee(Number(e.target.value) || 0)}
+                onChange={(e) => {
+                  isEditingFeesRef.current = true;
+                  setMonthlyFee(Number(e.target.value) || 0);
+                }}
+                onBlur={() => { isEditingFeesRef.current = false; }}
+                className="w-full h-11 px-3.5 rounded-xl border border-slate-200 text-sm font-bold tabular-nums focus:outline-none focus:border-[#2878C8]"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-bold text-[#172B45] mb-1.5">
+                عدد الأشهر
+              </label>
+              <input
+                type="number"
+                min={1}
+                max={12}
+                value={monthsCount}
+                onChange={(e) => {
+                  const val = Number(e.target.value);
+                  if (Number.isFinite(val) && val >= 1 && val <= 12) {
+                    isEditingFeesRef.current = true;
+                    setMonthsCount(val);
+                  }
+                }}
+                onBlur={() => { isEditingFeesRef.current = false; }}
                 className="w-full h-11 px-3.5 rounded-xl border border-slate-200 text-sm font-bold tabular-nums focus:outline-none focus:border-[#2878C8]"
               />
             </div>
@@ -523,13 +716,13 @@ export function SettingsPage({
 
           <div className="p-3 rounded-xl bg-[#F8FAFC] border border-slate-200/70 flex items-center justify-between text-xs">
             <span className="text-[#748399]">
-              إجمالي الاشتراك السنوي للعضو في {selectedYear} (12 شهراً):
+              إجمالي الاشتراك السنوي للعضو في {selectedYear} ({monthsCount} شهراً):
             </span>
             <strong className="text-[#123B70] tabular-nums">
               {formatCurrency(
                 (Number.isFinite(foundingFee) ? foundingFee : 0) +
                   (Number.isFinite(monthlyFee) ? monthlyFee : 0) *
-                    (activeYearCfg?.monthsCount ?? 12)
+                    monthsCount
               )}
             </strong>
           </div>
@@ -537,10 +730,23 @@ export function SettingsPage({
           <div className="pt-2 flex justify-end">
             <button
               type="submit"
-              className="inline-flex items-center justify-center gap-2 h-10 px-4 rounded-xl bg-[#2878C8] hover:bg-[#123B70] text-white text-xs sm:text-sm font-semibold transition-colors cursor-pointer"
+              disabled={isSavingFees}
+              className="inline-flex items-center justify-center gap-2 h-10 px-4 rounded-xl bg-[#2878C8] hover:bg-[#123B70] text-white text-xs sm:text-sm font-semibold transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
             >
-              <Save className="w-4 h-4" />
-              <span>تحديث رسوم السنة</span>
+              {isSavingFees ? (
+                <>
+                  <svg className="animate-spin -ml-1 mr-2 h-4 w-4 text-white" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24">
+                    <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
+                    <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z" />
+                  </svg>
+                  <span>جاري الحفظ...</span>
+                </>
+              ) : (
+                <>
+                  <Save className="w-4 h-4" />
+                  <span>تحديث رسوم السنة</span>
+                </>
+              )}
             </button>
           </div>
         </form>
@@ -1160,8 +1366,123 @@ export function SettingsPage({
                 )}
               </div>
             )}
-          </div>
+</div>
         </div>
+
+      {/* Custom Permissions Management */}
+      <div className="bg-white rounded-2xl border border-slate-200/80 p-5 sm:p-6 shadow-[0_1px_3px_rgba(18,59,112,0.04)] space-y-4">
+        <div className="flex items-center justify-between">
+          <div className="flex items-center gap-2.5">
+            <div className="w-9 h-9 rounded-xl bg-[#FDF2F2] text-[#DC5555] flex items-center justify-center shrink-0">
+              <Shield className="w-5 h-5" />
+            </div>
+            <div>
+              <h3 className="text-base font-bold text-[#172B45]">إدارة الصلاحيات المخصصة</h3>
+              <p className="text-xs text-[#748399]">إنشاء صلاحيات جديدة وتخصيصها للأدوار المختلفة</p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={openCreateCustomPermModal}
+            className="h-10 px-4 rounded-xl bg-[#2878C8] hover:bg-[#123B70] text-white text-xs sm:text-sm font-semibold transition-colors cursor-pointer flex items-center gap-2"
+          >
+            <Plus className="w-4 h-4" />
+            <span>إضافة صلاحية مخصصة</span>
+          </button>
+        </div>
+
+        {customPermsLoading ? (
+          <div className="flex justify-center py-8">
+            <Loader2 className="w-6 h-6 animate-spin text-[#2878C8]" />
+          </div>
+        ) : customPermissions.length === 0 ? (
+          <div className="text-center py-8 text-[#748399]">
+            <Shield className="w-10 h-10 mx-auto mb-2 text-slate-300" />
+            <p className="text-sm font-semibold text-[#172B45]">لا توجد صلاحيات مخصصة</p>
+            <p className="text-xs text-[#748399] mt-1">أنشئ صلاحية جديدة لتخصيص وصول المستخدمين</p>
+          </div>
+        ) : (
+          <div className="space-y-3">
+            {customPermissions.map((perm) => (
+              <div key={perm.id} className="p-4 rounded-xl border border-slate-100 bg-white hover:bg-[#F8FAFC] transition-colors">
+                <div className="flex items-start justify-between gap-4">
+                  <div className="flex-1 min-w-0">
+                    <div className="flex items-center gap-2.5 mb-1">
+                      <span className="font-semibold text-[#172B45]">{perm.name}</span>
+                      <span className="text-[10px] px-2 py-0.5 rounded-full bg-[#EAF3FC] text-[#2878C8] font-medium">
+                        {perm.key}
+                      </span>
+                      {perm.isSystem && (
+                        <span className="text-[10px] px-2 py-0.5 rounded-full bg-[#FEF3C7] text-[#C67B1B] font-medium">
+                          نظامية
+                        </span>
+                      )}
+                    </div>
+                    <p className="text-xs text-[#748399] mb-2 line-clamp-2">{perm.description}</p>
+                    <div className="flex flex-wrap gap-1.5">
+                      {perm.availableForRoles.map(role => (
+                        <span key={role} className="text-[10px] px-2 py-0.5 rounded-full bg-[#EAF3FC] text-[#2878C8] font-medium">
+                          {role}
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    {!perm.isSystem && (
+                      <button
+                        type="button"
+                        onClick={() => openEditCustomPermModal(perm)}
+                        className="h-9 px-3 rounded-lg bg-slate-100 hover:bg-slate-200 text-sm font-semibold text-[#172B45] transition-colors cursor-pointer flex items-center gap-1.5"
+                      >
+                        <Edit2 className="w-3.5 h-3.5" />
+                        <span>تعديل</span>
+                      </button>
+                    )}
+                    {!perm.isSystem && (
+                      <button
+                        type="button"
+                        onClick={() => handleDeleteCustomPerm(perm.id)}
+                        className="h-9 px-3 rounded-lg bg-[#FDF2F2] hover:bg-[#DC5555]/10 text-[#DC5555] text-sm font-semibold transition-colors cursor-pointer flex items-center gap-1.5"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                        <span>حذف</span>
+                      </button>
+                    )}
+                  </div>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+
+      <div className="bg-white rounded-2xl border border-slate-200/80 p-5 sm:p-6 shadow-[0_1px_3px_rgba(18,59,112,0.04)]">
+        <h4 className="text-sm font-bold text-[#172B45] mb-3 flex items-center gap-2">
+          <KeySquare className="w-4 h-4 text-[#2878C8]" />
+          الصلاحيات النظامية (لا يمكن تعديلها أو حذفها)
+        </h4>
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+          {SYSTEM_PERMISSIONS.map((perm) => (
+            <div key={perm.key} className="p-3 rounded-lg bg-[#F8FAFC] border border-slate-100">
+              <div className="flex items-center gap-2 mb-1">
+                <span className="font-semibold text-[#172B45] text-sm">{perm.name}</span>
+                <span className="text-[10px] px-2 py-0.5 rounded-full bg-[#EAF3FC] text-[#2878C8] font-medium">
+                  {perm.key}
+                </span>
+              </div>
+              <p className="text-[11px] text-[#748399] mb-2">{perm.description}</p>
+              <div className="flex flex-wrap gap-1">
+                {perm.availableForRoles.map(role => (
+                  <span key={role} className="text-[10px] px-1.5 py-0.5 rounded bg-[#EAF3FC] text-[#2878C8] font-medium">
+                    {role}
+                  </span>
+                ))}
+              </div>
+            </div>
+          ))}
+        </div>
+      </div>
+
       </div>
     </div>
   );

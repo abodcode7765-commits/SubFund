@@ -13,3 +13,6 @@ serviceAccountKey.json
 android/app/google-services.json
 ios/App/App/GoogleService-Info.plist
 bun.lock
+
+# Local Netlify folder
+.netlify

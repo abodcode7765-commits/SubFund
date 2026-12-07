@@ -112,8 +112,21 @@ export function CashTransactionsPage({
       if (dateTo) filters.dateTo = dateTo;
 
       const data = await firestoreService.listCashTransactions(filters);
-      setTransactions(data);
-      setTotalCount(data.length);
+      // Transform snake_case Firestore fields to camelCase
+      const transformed = data.map((tx: any) => ({
+        ...tx,
+        sourceId: tx.source_id ?? tx.sourceId,
+        memberName: tx.member_name ?? tx.memberName,
+        groupName: tx.group_name ?? tx.groupName,
+        sourceType: tx.source_type ?? tx.sourceType,
+        recordedBy: tx.recorded_by ?? tx.recordedBy,
+        idempotencyKey: tx.idempotency_key ?? tx.idempotencyKey,
+        amountHalalas: tx.amountHalalas ?? toHalalas(tx.amount),
+        createdAt: tx.createdAt ?? tx.created_at,
+        runningBalanceHalalas: tx.running_balance_halalas ?? tx.runningBalanceHalalas,
+      }));
+      setTransactions(transformed);
+      setTotalCount(transformed.length);
     } catch (error) {
       console.error('Error loading cash transactions:', error);
     } finally {
@@ -136,8 +149,8 @@ export function CashTransactionsPage({
       const matchSearch =
         !q ||
         tx.description?.toLowerCase().includes(q) ||
-        tx.source_id?.toLowerCase().includes(q) ||
-        tx.member_name?.toLowerCase().includes(q) ||
+        tx.sourceId?.toLowerCase().includes(q) ||
+        tx.memberName?.toLowerCase().includes(q) ||
         tx.notes?.toLowerCase().includes(q);
       return matchSearch;
     });
@@ -171,7 +184,7 @@ export function CashTransactionsPage({
       <div className="grid grid-cols-3 gap-2 p-2.5 rounded-lg bg-[#F8FAFC] text-[11px] tabular-nums">
         <div>
           <div className="text-[#748399]">الرصيد الجاري</div>
-          <div className="font-bold text-[#123B70]">{formatCurrency(fromHalalas(tx.running_balance_halalas ?? 0))}</div>
+          <div className="font-bold text-[#123B70]">{formatCurrency(fromHalalas(tx.runningBalanceHalalas ?? 0))}</div>
         </div>
         <div>
           <div className="text-[#748399]">{getCategoryLabel(tx.category)}</div>
@@ -183,8 +196,8 @@ export function CashTransactionsPage({
         </div>
       </div>
       <div className="flex items-center justify-between text-[11px] text-[#748399]">
-        <span>{tx.member_name ?? NO_MEMBER}</span>
-        <span>{getSourceTypeLabel(tx.source_type)}</span>
+        <span>{tx.memberName ?? NO_MEMBER}</span>
+        <span>{getSourceTypeLabel(tx.sourceType)}</span>
       </div>
       <button
         type="button"
@@ -216,7 +229,7 @@ export function CashTransactionsPage({
         </span>
       </td>
       <td className="py-3.5 px-4 text-xs font-semibold tabular-nums whitespace-nowrap">
-        {formatCurrency(fromHalalas(tx.running_balance_halalas ?? 0))}
+        {formatCurrency(fromHalalas(tx.runningBalanceHalalas ?? 0))}
       </td>
       <td className="py-3.5 px-4 text-xs text-[#748399] tabular-nums whitespace-nowrap">
         {tx.date}
@@ -225,12 +238,12 @@ export function CashTransactionsPage({
         {tx.year}
       </td>
       <td className="py-3.5 px-4 text-xs text-[#748399] whitespace-nowrap">
-        {tx.member_name ?? '\u2014'}
-        {tx.group_name && <span className="block text-[11px]">{tx.group_name}</span>}
+        {tx.memberName ?? '\u2014'}
+        {tx.groupName && <span className="block text-[11px]">{tx.groupName}</span>}
       </td>
       <td className="py-3.5 px-4 text-xs text-[#748399] whitespace-nowrap">
-        <div>{getSourceTypeLabel(tx.source_type)}</div>
-        <div className="font-mono text-[10px] opacity-70">{tx.source_id?.slice(0, 20)}</div>
+        <div>{getSourceTypeLabel(tx.sourceType)}</div>
+        <div className="font-mono text-[10px] opacity-70">{tx.sourceId?.slice(0, 20)}</div>
       </td>
       <td className="py-3.5 px-4 whitespace-nowrap">
         <button
@@ -486,10 +499,10 @@ export function CashTransactionsPage({
                   {detailTransaction.direction === 'income' ? '+' : '-'}{formatCurrency(detailTransaction.amount)}
                 </strong>
               </div>
-              <div className="flex justify-between">
-                <span className="text-[#748399]">الرصيد الجاري بعد الحركة:</span>
-                <strong className="tabular-nums">{formatCurrency(fromHalalas(detailTransaction.running_balance_halalas ?? 0))}</strong>
-              </div>
+               <div className="flex justify-between">
+                 <span className="text-[#748399]">الرصيد الجاري بعد الحركة:</span>
+                 <strong className="tabular-nums">{formatCurrency(fromHalalas(detailTransaction.runningBalanceHalalas ?? 0))}</strong>
+               </div>
               <div className="flex justify-between">
                 <span className="text-[#748399]">التاريخ:</span>
                 <strong className="tabular-nums">{detailTransaction.date}</strong>
@@ -498,36 +511,36 @@ export function CashTransactionsPage({
                 <span className="text-[#748399]">السنة المالية:</span>
                 <strong className="tabular-nums">{detailTransaction.year}</strong>
               </div>
-              <div className="flex justify-between">
-                <span className="text-[#748399]">العملية الأصلية:</span>
-                <strong>{getSourceTypeLabel(detailTransaction.source_type)}</strong>
-              </div>
-              <div className="flex justify-between">
-                <span className="text-[#748399]">معرف العملية:</span>
-                <strong className="font-mono text-[10px]">{detailTransaction.source_id}</strong>
-              </div>
-              {detailTransaction.member_name && (
-                <div className="flex justify-between">
-                  <span className="text-[#748399]">العضو:</span>
-                  <strong>{detailTransaction.member_name}</strong>
-                </div>
-              )}
-              {detailTransaction.group_name && (
-                <div className="flex justify-between">
-                  <span className="text-[#748399]">المجموعة:</span>
-                  <strong>{detailTransaction.group_name}</strong>
-                </div>
-              )}
-              {detailTransaction.recorded_by && (
-                <div className="flex justify-between">
-                  <span className="text-[#748399]">مسجل بواسطة:</span>
-                  <strong>{detailTransaction.recorded_by}</strong>
-                </div>
-              )}
-              <div className="flex justify-between">
-                <span className="text-[#748399]">مفتاح منع التكرار:</span>
-                <strong className="font-mono text-[10px] text-[#748399]">{detailTransaction.idempotency_key}</strong>
-              </div>
+               <div className="flex justify-between">
+                 <span className="text-[#748399]">العملية الأصلية:</span>
+                 <strong>{getSourceTypeLabel(detailTransaction.sourceType)}</strong>
+               </div>
+               <div className="flex justify-between">
+                 <span className="text-[#748399]">معرف العملية:</span>
+                 <strong className="font-mono text-[10px]">{detailTransaction.sourceId}</strong>
+               </div>
+               {detailTransaction.memberName && (
+                 <div className="flex justify-between">
+                   <span className="text-[#748399]">العضو:</span>
+                   <strong>{detailTransaction.memberName}</strong>
+                 </div>
+               )}
+               {detailTransaction.groupName && (
+                 <div className="flex justify-between">
+                   <span className="text-[#748399]">المجموعة:</span>
+                   <strong>{detailTransaction.groupName}</strong>
+                 </div>
+               )}
+               {detailTransaction.recordedBy && (
+                 <div className="flex justify-between">
+                   <span className="text-[#748399]">مسجل بواسطة:</span>
+                   <strong>{detailTransaction.recordedBy}</strong>
+                 </div>
+               )}
+               <div className="flex justify-between">
+                 <span className="text-[#748399]">مفتاح منع التكرار:</span>
+                 <strong className="font-mono text-[10px] text-[#748399]">{detailTransaction.idempotencyKey}</strong>
+               </div>
             </div>
 
             {detailTransaction.notes && (

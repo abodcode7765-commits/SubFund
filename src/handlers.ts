@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useState, useRef, useEffect, useCallback } from 'react';
 import { firestoreService, MemberDirectoryEntry, ImportResult } from './services/firestore';
 import { 
   createGroup as apiCreateGroup, 
@@ -21,8 +21,10 @@ import {
   FundSettings,
   Group,
   MarriageAid,
+  MarriageAidStatus,
   Member,
   MemberYearSubscription,
+  MemberStatus,
   MonthCellStatus,
   PageId,
   PaymentRecord,
@@ -34,7 +36,7 @@ import {
   Notification,
   NotificationType,
 } from './types';
-import {
+import { 
   addCurrency,
   applyPaymentToSubscription,
   computeMemberYearTotals,
@@ -48,10 +50,25 @@ import {
   reversePaymentFromSubscription,
   roundCurrency,
   toHalalas,
+  isFutureScheduledYear,
+  isSubscriptionRowOverdue,
+  ARABIC_MONTHS,
+  getMonthPaidAmounts,
+  formatNumber,
+  distributeAmountExactly,
+  subtractCurrency,
 } from './utils/formatters';
-import { getAuth, createUserWithEmailAndPassword, updatePassword } from 'firebase/auth';
+import { getAuth, updatePassword } from 'firebase/auth';
 import { doc, setDoc, serverTimestamp, getDoc } from 'firebase/firestore';
 import { db } from './config/firebase';
+
+// Module-level variable to track last manual year config save
+// Used by App.tsx to prevent network recovery from overwriting recent saves
+export let lastManualYearConfigSave = 0;
+
+export function setLastManualYearConfigSave() {
+  lastManualYearConfigSave = Date.now();
+}
 
 export interface AppHandlers {
   members: Member[];
@@ -78,18 +95,21 @@ export interface AppHandlers {
   setSettings: React.Dispatch<React.SetStateAction<FundSettings>>;
   auditLogs: AuditLog[];
   setAuditLogs: React.Dispatch<React.SetStateAction<AuditLog[]>>;
+  usersList: SystemUser[];
+  setUsersList: React.Dispatch<React.SetStateAction<SystemUser[]>>;
   notify: (message: string, type?: 'success' | 'info' | 'warning') => void;
   user: SystemUser | null;
   refreshUser: () => Promise<void>;
 }
 
-export function createHandlers(ctx: AppHandlers) {
+export function useHandlers(ctx: AppHandlers) {
   const { members, setMembers, groups, setGroups, yearConfigs, setYearConfigs,
     subscriptions, setSubscriptions, dues, setDues, payments, setPayments, qittat, setQittat,
     marriageAids, setMarriageAids, expenses, setExpenses, cashTransactions, setCashTransactions,
-    settings, setSettings, auditLogs, setAuditLogs, notify, user, refreshUser } = ctx;
+    settings, setSettings, auditLogs, setAuditLogs, usersList, setUsersList, notify, user, refreshUser } = ctx;
 
-  const [isAuditLoading, setIsAuditLoading] = React.useState(false);
+  const [isAuditLoading, setIsAuditLoading] = useState(false);
+  const [isLoading, setIsLoading] = useState(false);
 
   const syncMembersStatus = (
     nextSubs: MemberYearSubscription[],
@@ -106,7 +126,7 @@ export function createHandlers(ctx: AppHandlers) {
   // ==================== NOTIFICATION HELPERS ====================
 
   // Cache for recipient IDs to avoid repeated Firestore reads
-  const recipientCache = React.useRef<{ 
+  const recipientCache = useRef<{ 
     fundManagers: string[]; 
     groupLeaders: Map<string, string[]>;
     qittaManagers: string[];
@@ -134,11 +154,11 @@ export function createHandlers(ctx: AppHandlers) {
       
       recipientCache.current.fundManagers = allUsers
         .filter(u => u.role === 'مدير الصندوق' && u.status === 'نشط')
-        .map(u => u.uid);
+        .map(u => u.id);
       
       recipientCache.current.qittaManagers = allUsers
         .filter(u => u.role === 'مسؤول القطات' && u.status === 'نشط')
-        .map(u => u.uid);
+        .map(u => u.id);
       
       // Build group leaders map
       const leadersMap = new Map<string, string[]>();
@@ -146,7 +166,7 @@ export function createHandlers(ctx: AppHandlers) {
         .filter(u => u.role === 'رئيس المجموعة' && u.status === 'نشط' && u.groupId)
         .forEach(u => {
           const existing = leadersMap.get(u.groupId!) || [];
-          existing.push(u.uid);
+          existing.push(u.id);
           leadersMap.set(u.groupId!, existing);
         });
       recipientCache.current.groupLeaders = leadersMap;
@@ -230,6 +250,7 @@ export function createHandlers(ctx: AppHandlers) {
       dedupeKey: `payment_${payment.id}`,
       actionUrl: 'payments',
       metadata: { memberId: payment.memberId, amount: payment.amount, groupId: payment.groupId },
+      read: false,
     });
   };
 
@@ -245,12 +266,14 @@ export function createHandlers(ctx: AppHandlers) {
       dedupeKey: `expense_${expense.id}`,
       actionUrl: 'expenses',
       metadata: { amount: expense.amount, category: expense.category, year: expense.year },
+      read: false,
     });
   };
 
   // Qitta notifications
   const notifyQittaCreated = async (qitta: Qitta) => {
-    await createGroupNotification(qitta.id, {
+    const groupId = qitta.participants[0]?.groupId ?? '';
+    await createGroupNotification(groupId, {
       type: 'qitta_created',
       priority: 'normal',
       title: 'قطة جديدة',
@@ -260,11 +283,12 @@ export function createHandlers(ctx: AppHandlers) {
       dedupeKey: `qitta_created_${qitta.id}`,
       actionUrl: 'qittat',
       metadata: { totalAmount: qitta.totalAmount, participantsCount: qitta.participants.length },
+      read: false,
     });
   };
 
   const notifyQittaPayment = async (qitta: Qitta, participant: Qitta['participants'][0]) => {
-    await createGroupNotification(qitta.id, {
+    await createGroupNotification(participant.groupId, {
       type: 'qitta_payment',
       priority: 'normal',
       title: 'دفعة قطة',
@@ -274,11 +298,13 @@ export function createHandlers(ctx: AppHandlers) {
       dedupeKey: `qitta_payment_${qitta.id}_${participant.memberId}`,
       actionUrl: 'qittat',
       metadata: { participantId: participant.memberId, amount: participant.paidAmount },
+      read: false,
     });
   };
 
   const notifyQittaCompleted = async (qitta: Qitta) => {
-    await createGroupNotification(qitta.id, {
+    const groupId = qitta.participants[0]?.groupId ?? '';
+    await createGroupNotification(groupId, {
       type: 'qitta_completed',
       priority: 'high',
       title: 'اكتمل تحصيل القطة',
@@ -288,6 +314,7 @@ export function createHandlers(ctx: AppHandlers) {
       dedupeKey: `qitta_completed_${qitta.id}`,
       actionUrl: 'qittat',
       metadata: { totalAmount: qitta.totalAmount },
+      read: false,
     });
   };
 
@@ -305,6 +332,7 @@ export function createHandlers(ctx: AppHandlers) {
       dedupeKey: `marriage_aid_created_${aid.id}`,
       actionUrl: 'marriage-aid',
       metadata: { memberId: aid.memberId, amount: aid.amount, dueDate: aid.dueDate },
+      read: false,
     });
   };
 
@@ -321,6 +349,7 @@ export function createHandlers(ctx: AppHandlers) {
       dedupeKey: `marriage_aid_due_${aid.id}`,
       actionUrl: 'marriage-aid',
       metadata: { memberId: aid.memberId, amount: aid.amount, dueDate: aid.dueDate },
+      read: false,
     });
   };
 
@@ -337,6 +366,7 @@ export function createHandlers(ctx: AppHandlers) {
       dedupeKey: `marriage_aid_disbursed_${aid.id}`,
       actionUrl: 'marriage-aid',
       metadata: { memberId: aid.memberId, amount: aid.amount, disbursementDate: aid.disbursementDate },
+      read: false,
     });
   };
 
@@ -352,6 +382,7 @@ export function createHandlers(ctx: AppHandlers) {
       dedupeKey: `member_created_${member.id}`,
       actionUrl: 'members',
       metadata: { groupId: member.groupId, nationalId: member.nationalId },
+      read: false,
     });
   };
 
@@ -366,6 +397,7 @@ export function createHandlers(ctx: AppHandlers) {
       dedupeKey: `member_archived_${member.id}`,
       actionUrl: 'members',
       metadata: { groupId: member.groupId },
+      read: false,
     });
   };
 
@@ -380,6 +412,7 @@ export function createHandlers(ctx: AppHandlers) {
       dedupeKey: `member_restored_${member.id}`,
       actionUrl: 'members',
       metadata: { groupId: member.groupId },
+      read: false,
     });
   };
 
@@ -394,6 +427,7 @@ export function createHandlers(ctx: AppHandlers) {
       dedupeKey: `member_group_changed_${member.id}`,
       actionUrl: 'members',
       metadata: { oldGroupId, newGroupId: member.groupId },
+      read: false,
     });
     
     await createGroupNotification(member.groupId, {
@@ -406,6 +440,7 @@ export function createHandlers(ctx: AppHandlers) {
       dedupeKey: `member_group_changed_${member.id}_new`,
       actionUrl: 'members',
       metadata: { oldGroupId, newGroupId: member.groupId },
+      read: false,
     });
   };
 
@@ -421,6 +456,7 @@ export function createHandlers(ctx: AppHandlers) {
       dedupeKey: `group_created_${group.id}`,
       actionUrl: 'groups',
       metadata: { leaderId: group.leaderId, leaderName: group.leaderName },
+      read: false,
     });
   };
 
@@ -435,6 +471,7 @@ export function createHandlers(ctx: AppHandlers) {
       dedupeKey: `group_leader_changed_${group.id}`,
       actionUrl: 'groups',
       metadata: { newLeaderName, groupName: group.name },
+      read: false,
     });
     
     // Also notify the new leader if they have a user account
@@ -449,6 +486,7 @@ export function createHandlers(ctx: AppHandlers) {
         dedupeKey: `group_leader_changed_${group.id}_leader`,
         actionUrl: 'groups',
         metadata: { groupName: group.name },
+        read: false,
       });
     }
   };
@@ -467,6 +505,7 @@ export function createHandlers(ctx: AppHandlers) {
       dedupeKey: `overdue_reminder_${year}_${new Date().toISOString().split('T')[0]}`,
       actionUrl: 'overdue',
       metadata: { overdueCount, totalAmount, year },
+      read: false,
     });
   };
 
@@ -482,6 +521,7 @@ export function createHandlers(ctx: AppHandlers) {
       dedupeKey: `subscription_reminder_${year}_${new Date().toISOString().split('T')[0]}`,
       actionUrl: 'subscriptions',
       metadata: { year, dueCount, totalDue },
+      read: false,
     });
   };
 
@@ -533,7 +573,7 @@ export function createHandlers(ctx: AppHandlers) {
   };
 
   // Call checkMonthlyReminders on app load
-  React.useEffect(() => {
+  useEffect(() => {
     if (user) {
       checkMonthlyReminders();
     }
@@ -637,67 +677,69 @@ export function createHandlers(ctx: AppHandlers) {
       groupName: grp?.name ?? updated.groupName,
     };
 
-    firestoreService.updateMember(normalized.id, normalized).catch(error => {
-      console.error('Error updating member:', error);
-      let errorMsg = 'فشل تحديث العضو. يرجى المحاولة مرة أخرى.';
-      if (error.message === 'DUPLICATE_NATIONAL_ID') {
-        errorMsg = 'رقم الهوية مسجل مسبقاً لعضو آخر.';
-      } else if (error.message === 'GROUP_NOT_FOUND') {
-        errorMsg = 'المجموعة المحددة غير موجودة.';
-      } else if (error.message === 'MEMBER_NOT_FOUND') {
-        errorMsg = 'العضو غير موجود.';
-      }
-      notify(errorMsg, 'warning');
-    });
+    firestoreService.updateMember(normalized.id, normalized)
+      .then(() => {
+        // Sync member directory (already done in transaction)
+        setMembers((prev) => prev.map((m) => (m.id === normalized.id ? normalized : m)));
+        setGroups((prev) =>
+          prev.map((g) =>
+            g.leaderId === normalized.id ? { ...g, leaderName: normalized.name } : g
+          )
+        );
+        setPayments((prev) =>
+          prev.map((p) =>
+            p.memberId === normalized.id
+              ? {
+                  ...p,
+                  memberName: normalized.name,
+                  nationalId: normalized.nationalId,
+                  groupId: normalized.groupId,
+                  groupName: normalized.groupName,
+                }
+              : p
+          )
+        );
+        setQittat((prev) =>
+          prev.map((q) => ({
+            ...q,
+            participants: q.participants.map((pt) =>
+              pt.memberId === normalized.id ? { ...pt, memberName: normalized.name } : pt
+            ),
+          }))
+        );
+        setMarriageAids((prev) =>
+          prev.map((a) =>
+            a.memberId === normalized.id
+              ? {
+                  ...a,
+                  memberName: normalized.name,
+                  nationalId: normalized.nationalId,
+                  birthDate: normalized.birthDate,
+                }
+              : a
+          )
+        );
 
-    // Sync member directory (already done in transaction)
-    setMembers((prev) => prev.map((m) => (m.id === normalized.id ? normalized : m)));
-    setGroups((prev) =>
-      prev.map((g) =>
-        g.leaderId === normalized.id ? { ...g, leaderName: normalized.name } : g
-      )
-    );
-    setPayments((prev) =>
-      prev.map((p) =>
-        p.memberId === normalized.id
-          ? {
-              ...p,
-              memberName: normalized.name,
-              nationalId: normalized.nationalId,
-              groupId: normalized.groupId,
-              groupName: normalized.groupName,
-            }
-          : p
-      )
-    );
-    setQittat((prev) =>
-      prev.map((q) => ({
-        ...q,
-        participants: q.participants.map((pt) =>
-          pt.memberId === normalized.id ? { ...pt, memberName: normalized.name } : pt
-        ),
-      }))
-    );
-    setMarriageAids((prev) =>
-      prev.map((a) =>
-        a.memberId === normalized.id
-          ? {
-              ...a,
-              memberName: normalized.name,
-              nationalId: normalized.nationalId,
-              birthDate: normalized.birthDate,
-            }
-          : a
-      )
-    );
+        notify(`تم تحديث بيانات العضو "${normalized.name}".`);
+        
+        // Notify group change if group was changed
+        if (oldMember && oldGroupId && oldGroupId !== normalized.groupId) {
+          notifyMemberGroupChanged(normalized, oldGroupId);
+        }
+      })
+      .catch(error => {
+        console.error('Error updating member:', error);
+        let errorMsg = 'فشل تحديث العضو. يرجى المحاولة مرة أخرى.';
+        if (error.message === 'DUPLICATE_NATIONAL_ID') {
+          errorMsg = 'رقم الهوية مسجل مسبقاً لعضو آخر.';
+        } else if (error.message === 'GROUP_NOT_FOUND') {
+          errorMsg = 'المجموعة المحددة غير موجودة.';
+        } else if (error.message === 'MEMBER_NOT_FOUND') {
+          errorMsg = 'العضو غير موجود.';
+        }
+        notify(errorMsg, 'warning');
+      });
 
-    notify(`تم تحديث بيانات العضو "${normalized.name}".`);
-    
-    // Notify group change if group was changed
-    if (oldMember && oldGroupId && oldGroupId !== normalized.groupId) {
-      notifyMemberGroupChanged(normalized, oldGroupId);
-    }
-    
     return { ok: true };
   };
 
@@ -705,33 +747,33 @@ export function createHandlers(ctx: AppHandlers) {
     const target = members.find((m) => m.id === id);
     if (!target) return;
     const nextStatus = target.memberStatus === 'نشط' ? 'موقوف' : 'نشط';
-    firestoreService.toggleArchiveMember(id).catch(error => {
-      console.error('Error toggling member status:', error);
-      let errorMsg = 'فشل تحديث حالة العضو.';
-      if (error.message === 'MEMBER_NOT_FOUND') {
-        errorMsg = 'العضو غير موجود.';
-      }
-      notify(errorMsg, 'warning');
-    });
-    setMembers((prev) =>
-      prev.map((m) => (m.id === id ? { ...m, memberStatus: nextStatus } : m))
-    );
+    firestoreService.toggleArchiveMember(id)
+      .then(() => {
+        setMembers((prev) =>
+          prev.map((m) => (m.id === id ? { ...m, memberStatus: nextStatus } : m))
+        );
 
-    // Sync member directory (already done in transaction)
-
-    notify(
-      nextStatus === 'موقوف'
-        ? `تم إيقاف/أرشفة العضو "${target.name}" مع الحفاظ على كامل سجله المالي.`
-        : `تمت إعادة تفعيل العضو "${target.name}".`,
-      nextStatus === 'موقوف' ? 'warning' : 'success'
-    );
-    
-    // Notify member archived/restored
-    if (nextStatus === 'موقوف') {
-      notifyMemberArchived(target);
-    } else {
-      notifyMemberRestored(target);
-    }
+        notify(
+          nextStatus === 'موقوف'
+            ? `تم إيقاف/أرشفة العضو "${target.name}" مع الحفاظ على كامل سجله المالي.`
+            : `تمت إعادة تفعيل العضو "${target.name}".`,
+          nextStatus === 'موقوف' ? 'warning' : 'success'
+        );
+        
+        if (nextStatus === 'موقوف') {
+          notifyMemberArchived(target);
+        } else {
+          notifyMemberRestored(target);
+        }
+      })
+      .catch(error => {
+        console.error('Error toggling member status:', error);
+        let errorMsg = 'فشل تحديث حالة العضو.';
+        if (error.message === 'MEMBER_NOT_FOUND') {
+          errorMsg = 'العضو غير موجود.';
+        }
+        notify(errorMsg, 'warning');
+      });
   };
 
   const handleCreateGroup = async (data: { name: string; leaderId: string; description: string }) => {
@@ -752,7 +794,7 @@ export function createHandlers(ctx: AppHandlers) {
       });
 
       // Refresh groups list
-      const updatedGroups = await apiListGroups();
+      const updatedGroups = await firestoreService.listGroups();
       setGroups(updatedGroups);
       notify(`تم إنشاء "${data.name.trim()}" بنجاح.`);
       
@@ -826,7 +868,7 @@ export function createHandlers(ctx: AppHandlers) {
       );
 
       // Refresh users to update their group info
-      const updatedUsers = await apiListUsers();
+      const updatedUsers = await firestoreService.listUsers();
       // Note: We don't have setUsersList in the new handler interface, but we can refresh
       notify(`تم تعيين "${leader.name}" رئيساً للمجموعة.`);
       
@@ -847,8 +889,8 @@ export function createHandlers(ctx: AppHandlers) {
 
       // Refresh members and groups
       const [updatedMembers, updatedGroups] = await Promise.all([
-        apiListMembers(),
-        apiListGroups(),
+        firestoreService.listMembers(),
+        firestoreService.listGroups(),
       ]);
       setMembers(updatedMembers);
       setGroups(updatedGroups);
@@ -873,7 +915,7 @@ export function createHandlers(ctx: AppHandlers) {
       const result = await apiRemoveMemberFromGroup(memberId);
 
       // Refresh members
-      const updatedMembers = await apiListMembers();
+      const updatedMembers = await firestoreService.listMembers();
       setMembers(updatedMembers);
       notify('تم إزالة العضو من المجموعة بنجاح.');
     } catch (error: any) {
@@ -887,7 +929,7 @@ export function createHandlers(ctx: AppHandlers) {
       const result = await apiBatchMoveMembers(memberIds, targetGroupId);
 
       // Refresh members
-      const updatedMembers = await apiListMembers();
+      const updatedMembers = await firestoreService.listMembers();
       setMembers(updatedMembers);
       notify(`تم نقل ${result.movedCount} عضو بنجاح.`);
     } catch (error: any) {
@@ -901,7 +943,7 @@ export function createHandlers(ctx: AppHandlers) {
       const result = await apiArchiveGroup(groupId);
 
       // Refresh groups
-      const updatedGroups = await apiListGroups();
+      const updatedGroups = await firestoreService.listGroups();
       setGroups(updatedGroups);
       notify('تم أرشفة المجموعة بنجاح.');
     } catch (error: any) {
@@ -915,7 +957,7 @@ export function createHandlers(ctx: AppHandlers) {
       const result = await apiRestoreGroup(groupId);
 
       // Refresh groups
-      const updatedGroups = await apiListGroups();
+      const updatedGroups = await firestoreService.listGroups();
       setGroups(updatedGroups);
       notify('تم استعادة المجموعة بنجاح.');
     } catch (error: any) {
@@ -929,7 +971,7 @@ export function createHandlers(ctx: AppHandlers) {
       const result = await apiDeleteGroup(groupId);
 
       // Refresh groups
-      const updatedGroups = await apiListGroups();
+      const updatedGroups = await firestoreService.listGroups();
       setGroups(updatedGroups);
       notify('تم تعطيل المجموعة (حذف ناعم).');
     } catch (error: any) {
@@ -938,15 +980,17 @@ export function createHandlers(ctx: AppHandlers) {
     }
   };
 
-  const handleAddYearConfig = (cfg: YearConfig): { ok: boolean; error?: string } => {
+  const handleAddYearConfig = async (cfg: YearConfig): Promise<{ ok: boolean; error?: string }> => {
     if (yearConfigs.some((y) => y.year === cfg.year)) {
       return { ok: false, error: `السنة المالية ${cfg.year} موجودة بالفعل.` };
     }
 
-    firestoreService.createYearConfig(cfg).catch(error => {
+    try {
+      await firestoreService.createYearConfig(cfg);
+    } catch (error) {
       console.error('Error adding year config:', error);
-      notify('فشل إضافة السنة المالية. يرجى المحاولة مرة أخرى.', 'warning');
-    });
+      return { ok: false, error: 'فشل إضافة السنة المالية. يرجى المحاولة مرة أخرى.' };
+    }
 
     const nextConfigs = [...yearConfigs, cfg].sort((a, b) => a.year - b.year);
     const newSubs: MemberYearSubscription[] = members.map((m) =>
@@ -962,19 +1006,27 @@ export function createHandlers(ctx: AppHandlers) {
   };
 
   const handleUpdateYearConfig = (cfg: YearConfig) => {
-    firestoreService.updateYearConfig(cfg).catch(error => {
-      console.error('Error updating year config:', error);
-      notify('فشل تحديث السنة المالية.', 'warning');
-    });
-
-    const nextConfigs = yearConfigs.map((y) => (y.year === cfg.year ? cfg : y));
-    const nextSubs = subscriptions.map((sub) =>
-      sub.year === cfg.year ? deriveSubscriptionCellStatuses(sub, cfg) : sub
-    );
-    setYearConfigs(nextConfigs);
-    setSubscriptions(nextSubs);
-    syncMembersStatus(nextSubs, nextConfigs);
-    notify(`تم تحديث رسوم السنة المالية ${cfg.year} دون المساس بالسنوات السابقة.`);
+    firestoreService.updateYearConfig(cfg)
+      .then(async () => {
+        // Update dues in Firestore to match new config
+        await firestoreService.updateDuesForYearConfig(cfg.year, cfg);
+        
+        // Refresh dues from Firestore
+        const updatedDues = await firestoreService.listDues({ year: cfg.year });
+        setDues(prev => prev.filter(d => d.year !== cfg.year).concat(updatedDues));
+        
+        // Update local subscriptions to reflect new config (derives cell statuses)
+        setSubscriptions(prevSubs => prevSubs.map((sub) =>
+          sub.year === cfg.year ? deriveSubscriptionCellStatuses(sub, cfg) : sub
+        ));
+        // Mark successful manual save timestamp
+        setLastManualYearConfigSave();
+        notify(`تم تحديث رسوم السنة المالية ${cfg.year} وتحديث مستحقاتها.`, 'success');
+      })
+      .catch(error => {
+        console.error('Error updating year config:', error);
+        notify('فشل تحديث السنة المالية.', 'warning');
+      });
   };
 
   const handleToggleMonthStatus = (memberId: string, year: number, monthIndex: number) => {
@@ -1317,10 +1369,10 @@ export function createHandlers(ctx: AppHandlers) {
 
     try {
       await firestoreService.disburseMarriageAidWithCashTransaction(aidId, today, cashTxData);
-      const updatedAid = { ...aidToDisburse, status: 'تم الصرف', disbursementDate: today };
+      const updatedAid = { ...aidToDisburse, status: 'تم الصرف' as MarriageAidStatus, disbursementDate: today };
       setMarriageAids((prev) =>
         prev.map((a) =>
-          a.id === aidId && a.status !== 'تم الصرف' ? { ...a, status: 'تم الصرف', disbursementDate: today, cashTransactionId: cashTxData.idempotencyKey.replace('marriage_aid_disbursed_', '') } : a
+          a.id === aidId && a.status !== 'تم الصرف' ? { ...a, status: 'تم الصرف' as MarriageAidStatus, disbursementDate: today, cashTransactionId: cashTxData.idempotencyKey.replace('marriage_aid_disbursed_', '') } : a
         )
       );
       notify('تم اعتماد صرف معونة الزواج وتحديث السجل.');
@@ -1437,43 +1489,37 @@ export function createHandlers(ctx: AppHandlers) {
   // User Management - Direct Firebase Client SDK
   const handleAddUser = async (u: Omit<SystemUser, 'id' | 'createdAt'>): Promise<{ ok: boolean; error?: string }> => {
     try {
-      const auth = getAuth();
-      const email = `${u.username.toLowerCase().trim()}@supervision-fund.local`;
-      const password = u.password || 'TempPass123!';
-      
-      // 1. Create user in Firebase Auth
-      const userCredential = await createUserWithEmailAndPassword(auth, email, u.password || 'TempPass123!');
-      const uid = userCredential.user.uid;
-      
-      // 2. Create system_users document in Firestore
-      const userData = {
+      // Validate password
+      if (!u.password || u.password.length < 6) {
+        return { ok: false, error: 'كلمة المرور يجب أن تكون 6 أحرف على الأقل' };
+      }
+
+      // Check if username already exists
+      const existing = await firestoreService.getUserByUsername(u.username);
+      if (existing) {
+        return { ok: false, error: 'اسم المستخدم مستخدم بالفعل' };
+      }
+
+      // Create user with password hashing via firestoreService
+      await firestoreService.createUser({
         name: u.name,
         username: u.username.toLowerCase().trim(),
         role: u.role,
-        group_id: u.groupId || null,
-        group_name: u.groupName || '',
+        groupId: u.groupId || null,
+        groupName: u.groupName || '',
         permissions: u.permissions || [],
         status: u.status || 'نشط',
-        must_change_password: true,
-        created_at: serverTimestamp(),
-        updated_at: serverTimestamp(),
-        password_hash: null, // Will be set when user changes password
-      };
-      
-      await setDoc(doc(db, 'system_users', uid), userData);
-      
+        password: u.password,
+      });
+
       notify(`تم إنشاء حساب المستخدم "${u.name}" بنجاح.`, 'success');
       return { ok: true };
     } catch (error: any) {
       console.error('Error creating user:', error);
       let errorMsg = 'فشل إنشاء المستخدم. يرجى المحاولة مرة أخرى.';
       
-      if (error.code === 'auth/email-already-in-use') {
-        errorMsg = 'اسم المستخدم مستخدم بالفعل';
-      } else if (error.code === 'auth/weak-password') {
-        errorMsg = 'كلمة المرور ضعيفة جداً (يجب أن تكون 6 أحرف على الأقل)';
-      } else if (error.code === 'auth/invalid-email') {
-        errorMsg = 'تنسيق البريد الإلكتروني غير صحيح';
+      if (error.code === 'permission-denied') {
+        errorMsg = 'لا يوجد صلاحية لإنشاء مستخدمين';
       } else if (error.message) {
         errorMsg = error.message;
       }
@@ -1536,7 +1582,7 @@ export function createHandlers(ctx: AppHandlers) {
     }
   };
 
-  const handleImportOfficialMembers = async (importData?: { name: string; nationalId: string; birthDate: string; groupId: string; groupName: string; memberStatus: MemberStatus; joinDate: string }[]): Promise<{ ok: boolean; error?: string }> => {
+  const handleImportOfficialMembers = async (importData?: Omit<Member, 'id' | 'serial'>[]): Promise<{ ok: boolean; error?: string }> => {
     try {
       const membersData = importData || (await import('./data/mockData')).INITIAL_MEMBERS.map(({ id, ...rest }) => rest);
       const result = await firestoreService.importOfficialMembers(membersData);
@@ -1569,6 +1615,39 @@ export function createHandlers(ctx: AppHandlers) {
     }
   };
 
+  // Seed admin user (محسن - مدير الصندوق) if not exists
+  const seedAdminIfNeeded = async (adminUsername: string, adminPassword: string, adminName: string = 'محسن'): Promise<{ ok: boolean; created?: boolean; error?: string }> => {
+    try {
+      // Check if admin already exists
+      const existingAdmin = await firestoreService.getUserByUsername(adminUsername);
+      if (existingAdmin) {
+        return { ok: true, created: false };
+      }
+
+      // Create admin user with password hashing
+      const result = await firestoreService.createUser({
+        name: adminName,
+        username: adminUsername,
+        role: 'مدير الصندوق',
+        groupId: null,
+        groupName: '',
+        permissions: [
+          'dashboard', 'members', 'groups', 'subscriptions', 'payments', 'overdue',
+          'qittat', 'marriage-aid', 'expenses', 'reports', 'users', 'settings',
+          'audit-logs', 'cash-transactions'
+        ],
+        status: 'نشط',
+        password: adminPassword,
+      });
+
+      notify(`تم إنشاء حساب مدير الصندوق "${adminName}" بنجاح.`, 'success');
+      return { ok: true, created: true };
+    } catch (error: any) {
+      console.error('Error seeding admin:', error);
+      return { ok: false, error: error.message || 'فشل إنشاء مدير الصندوق' };
+    }
+  };
+
   // ==================== FINANCIAL ENGINE HANDLERS ====================
 
   const handleCreateDuesForYear = async (year: number): Promise<{ ok: boolean; error?: string; created?: number }> => {
@@ -1586,6 +1665,12 @@ export function createHandlers(ctx: AppHandlers) {
       // Refresh dues from Firestore
       const allDues = await firestoreService.listDues({ year });
       setDues(allDues);
+      // Also create/update local subscriptions for these members/year
+      const newSubs = activeMembers.map(m => createDefaultSubscription(m.id, year));
+      setSubscriptions(prev => {
+        const filtered = prev.filter(s => s.year !== year);
+        return [...filtered, ...newSubs];
+      });
       return { ok: true, created: result.created };
     } catch (error) {
       console.error('Error creating dues:', error);

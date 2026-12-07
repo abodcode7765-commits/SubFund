@@ -51,6 +51,17 @@ dependencies {
     androidTestImplementation "androidx.test.ext:junit:$androidxJunitVersion"
     androidTestImplementation "androidx.test.espresso:espresso-core:$androidxEspressoCoreVersion"
     implementation project(':capacitor-cordova-android-plugins')
+
+    // Firebase BoM - ensures compatible versions
+    implementation platform('com.google.firebase:firebase-bom:33.1.2')
+    // Firebase Analytics
+    implementation 'com.google.firebase:firebase-analytics'
+    // Firebase Auth
+    implementation 'com.google.firebase:firebase-auth'
+    // Cloud Firestore
+    implementation 'com.google.firebase:firebase-firestore'
+    // Firebase Messaging (Push Notifications)
+    implementation 'com.google.firebase:firebase-messaging'
 }
 
 apply from: 'capacitor.build.gradle'

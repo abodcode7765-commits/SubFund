@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useMemo } from 'react';
 import { formatCurrency } from '../../utils/formatters';
 
 export function RevenueExpenseChart({
@@ -19,7 +19,7 @@ export function RevenueExpenseChart({
       <div className="flex flex-wrap items-center justify-between gap-3 mb-5">
         <div>
           <h3 className="text-base font-bold text-[#172B45]">مخطط الإيرادات والمصروفات</h3>
-          <p className="text-xs text-[#748399] mt-0.5 tabular-nums">
+          <p className="text-xs text-[#4A5568] mt-0.5 tabular-nums">
             حركة التحصيل والمصروفات خلال أشهر سنة {year}
           </p>
         </div>
@@ -42,7 +42,7 @@ export function RevenueExpenseChart({
             <div className="absolute inset-0 right-14 left-2 top-6 bottom-7 pointer-events-none flex flex-col justify-between">
               {[...ySteps].reverse().map((step) => (
                 <div key={step} className="relative flex items-center w-full border-t border-dashed border-slate-200">
-                  <span className="absolute -right-14 text-[11px] text-[#748399] tabular-nums w-12 text-left">
+                  <span className="absolute -right-14 text-[11px] text-[#4A5568] tabular-nums w-12 text-left">
                     {step.toLocaleString('en-US')}
                   </span>
                 </div>
@@ -89,7 +89,7 @@ export function RevenueExpenseChart({
                     />
                   </div>
 
-                  <span className="mt-2 h-5 text-[11px] font-medium text-[#748399] group-hover:text-[#172B45] whitespace-nowrap">
+                  <span className="mt-2 h-5 text-[11px] font-medium text-[#4A5568] group-hover:text-[#172B45] whitespace-nowrap">
                     {item.month}
                   </span>
                 </div>
@@ -129,7 +129,7 @@ export function SubscriptionDonutChart({
     <div className="bg-white rounded-xl border border-slate-200/80 p-4 sm:p-5 shadow-[0_1px_3px_rgba(18,59,112,0.04)] h-full flex flex-col justify-between">
       <div>
         <h3 className="text-base font-bold text-[#172B45]">حالة الاشتراكات</h3>
-        <p className="text-xs text-[#748399] mt-0.5 tabular-nums">
+        <p className="text-xs text-[#4A5568] mt-0.5 tabular-nums">
           توزيع التزام الأعضاء للسنة المالية {year}
         </p>
       </div>
@@ -185,7 +185,7 @@ export function SubscriptionDonutChart({
           </svg>
           <div className="absolute inset-0 flex flex-col items-center justify-center text-center">
             <span className="text-2xl font-bold text-[#172B45] tabular-nums">{paidPct}%</span>
-            <span className="text-[11px] font-medium text-[#748399]">نسبة الالتزام</span>
+            <span className="text-[11px] font-medium text-[#4A5568]">نسبة الالتزام</span>
           </div>
         </div>
       </div>
@@ -228,29 +228,29 @@ export function ExpenseCategoryChart({
 }: {
   items: { category: string; amount: number }[];
 }) {
-  const sum = items.reduce((acc, item) => acc + item.amount, 0);
+  const sum = useMemo(() => items.reduce((acc, item) => acc + item.amount, 0), [items]);
   const colors = ['#123B70', '#2878C8', '#4A90D9', '#E99A35', '#16A36A'];
 
   return (
     <div className="bg-white rounded-xl border border-slate-200/80 p-4 sm:p-5 shadow-[0_1px_3px_rgba(18,59,112,0.04)] h-full">
       <div className="mb-4">
         <h3 className="text-base font-bold text-[#172B45]">توزيع المصروفات حسب التصنيف</h3>
-        <p className="text-xs text-[#748399] mt-0.5">نسبة كل بند من إجمالي مصروفات الصندوق</p>
+        <p className="text-xs text-[#4A5568] mt-0.5">نسبة كل بند من إجمالي مصروفات الصندوق</p>
       </div>
 
       {items.length === 0 || sum === 0 ? (
-        <div className="py-10 text-center text-xs text-[#748399]">
+        <div className="py-10 text-center text-xs text-[#4A5568]">
           لا توجد مصروفات مطابقة للتصفية الحالية.
         </div>
       ) : (
         <div className="space-y-4">
           {items.map((item, idx) => {
-            const pct = Math.round((item.amount / sum) * 100);
+            const pct = sum > 0 ? Math.round((item.amount / sum) * 100) : 0;
             return (
               <div key={item.category}>
                 <div className="flex items-center justify-between text-xs mb-1.5">
                   <span className="font-semibold text-[#172B45]">{item.category}</span>
-                  <span className="text-[#748399] tabular-nums">
+                  <span className="text-[#4A5568] tabular-nums">
                     <strong className="text-[#172B45]">{formatCurrency(item.amount)}</strong> ({pct}%)
                   </span>
                 </div>
@@ -268,6 +268,142 @@ export function ExpenseCategoryChart({
           })}
         </div>
       )}
+    </div>
+  );
+}
+
+// New: Collection Performance Chart - shows collection rate by month
+export function CollectionPerformanceChart({
+  data,
+  year,
+}: {
+  data: { month: string; due: number; collected: number; rate: number }[];
+  year: number;
+}) {
+  const [hoveredIdx, setHoveredIdx] = useState<number | null>(null);
+  const maxRate = 100;
+  const ySteps = [0, 25, 50, 75, 100];
+
+  return (
+    <div className="bg-white rounded-xl border border-slate-200/80 p-4 sm:p-5 shadow-[0_1px_3px_rgba(18,59,112,0.04)] h-full flex flex-col justify-between">
+      <div className="flex flex-wrap items-center justify-between gap-3 mb-5">
+        <div>
+          <h3 className="text-base font-bold text-[#172B45]">أداء التحصيل الشهري</h3>
+          <p className="text-xs text-[#4A5568] mt-0.5 tabular-nums">
+            نسبة التحصيل الشهرية خلال سنة {year}
+          </p>
+        </div>
+        <div className="flex items-center gap-4 text-xs font-medium text-[#172B45]">
+          <div className="flex items-center gap-1.5">
+            <span className="w-2.5 h-2.5 rounded-sm bg-[#16A36A]" />
+            <span>معدل التحصيل</span>
+          </div>
+          <div className="flex items-center gap-1.5">
+            <span className="w-2.5 h-2.5 rounded-sm bg-[#2878C8]" />
+            <span>المستحق</span>
+          </div>
+          <div className="flex items-center gap-1.5">
+            <span className="w-2.5 h-2.5 rounded-sm bg-[#E99A35]" />
+            <span>المحصل</span>
+          </div>
+        </div>
+      </div>
+
+      <div className="relative overflow-x-auto pb-2">
+        <div className="min-w-[540px]">
+          <div className="relative h-60 flex items-end gap-2 pt-6 pr-14 pl-2">
+            {/* Y-axis grid lines */}
+            <div className="absolute inset-0 right-14 left-2 top-6 bottom-7 pointer-events-none flex flex-col justify-between">
+              {[...ySteps].reverse().map((step) => (
+                <div key={step} className="relative flex items-center w-full border-t border-dashed border-slate-200">
+                  <span className="absolute -right-14 text-[11px] text-[#4A5568] tabular-nums w-12 text-left">
+                    {step}%
+                  </span>
+                </div>
+              ))}
+            </div>
+
+            {/* Line chart for collection rate */}
+            <div className="relative flex-1 h-full w-full flex items-end gap-2 pt-6 pr-14 pl-2">
+              <svg className="w-full h-full" viewBox="0 0 540 300" preserveAspectRatio="none">
+                {/* Grid lines */}
+                {[0, 25, 50, 75, 100].map((step) => (
+                  <line
+                    key={step}
+                    x1="0"
+                    y1={(1 - step / 100) * 280 + 10}
+                    x2="540"
+                    y2={(1 - step / 100) * 280 + 10}
+                    stroke="#E2E8F0"
+                    strokeWidth="1"
+                    strokeDasharray="4,4"
+                  />
+                ))}
+
+                {/* Rate line */}
+                <polyline
+                  fill="none"
+                  stroke="#16A36A"
+                  strokeWidth="3"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  points={data.map((item, idx) => {
+                    const x = (idx / Math.max(data.length - 1, 1)) * 540;
+                    const y = (1 - item.rate / 100) * 280 + 10;
+                    return `${x},${y}`;
+                  }).join(' ')}
+                />
+
+                {/* Rate dots */}
+                {data.map((item, idx) => {
+                  const x = (idx / Math.max(data.length - 1, 1)) * 540;
+                  const y = (1 - item.rate / 100) * 280 + 10;
+                  return (
+                    <circle
+                      key={item.month}
+                      cx={x}
+                      cy={y}
+                      r={4}
+                      fill="#16A36A"
+                      stroke="white"
+                      strokeWidth="2"
+                    />
+                  );
+                })}
+              </svg>
+
+              {/* Bars for due vs collected */}
+              <div className="absolute inset-0 flex items-end justify-center gap-2 pt-6 pr-14 pl-2 pointer-events-none">
+                {data.map((item, idx) => {
+                  const dueH = Math.round((item.due / Math.max(...data.map(d => Math.max(d.due, d.collected)), 1)) * 100);
+                  const collectedH = Math.round((item.collected / Math.max(...data.map(d => Math.max(d.due, d.collected)), 1)) * 100);
+
+                  return (
+                    <div
+                      key={item.month}
+                      className="relative flex-1 h-full flex flex-col justify-end items-center group cursor-pointer"
+                    >
+                      <div className="w-full h-[calc(100%-28px)] flex items-end justify-center gap-1 px-0.5 rounded-t-md">
+                        <div
+                          className="w-3 sm:w-3.5 rounded-t-md bg-[#2878C8]/50"
+                          style={{ height: `${item.due > 0 ? Math.max(dueH, 4) : 0}%` }}
+                        />
+                        <div
+                          className="w-2.5 sm:w-3 rounded-t-md bg-[#16A36A]"
+                          style={{ height: `${item.collected > 0 ? Math.max(collectedH, 4) : 0}%` }}
+                        />
+                      </div>
+                      <span className="mt-2 h-5 text-[11px] font-medium text-[#4A5568] whitespace-nowrap">
+                        {item.month}
+                      </span>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
     </div>
   );
 }

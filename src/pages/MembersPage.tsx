@@ -15,7 +15,6 @@ import {
   AlertCircle,
   ShieldAlert,
   Sparkles,
-  Download,
 } from 'lucide-react';
 import {
   Group,
@@ -32,7 +31,6 @@ import {
 import {
   ConfirmModal,
   EmptyState,
-  ImportMembersModal,
   Modal,
   PageHeader,
   StatCard,
@@ -48,11 +46,6 @@ import {
   toHalalas,
 } from '../utils/formatters';
 import { ARABIC_MONTHS } from '../data/mockData';
-import {
-  validateAndPrepareImport,
-  convertToMemberImportData,
-  parseImportFile,
-} from '../services/memberImport';
 
 function getStatusTone(status: SubscriptionStatus) {
   if (status === 'مسدد') return 'success';
@@ -110,9 +103,6 @@ export function MembersPage({
   const [modalOpen, setModalOpen] = useState(false);
   const [editingMember, setEditingMember] = useState<Member | null>(null);
   const [archiveTarget, setArchiveTarget] = useState<Member | null>(null);
-  const [importModalOpen, setImportModalOpen] = useState(false);
-  const [importResult, setImportResult] = useState<{ imported: number; skipped: number; errors: string[]; details: string[] } | null>(null);
-  const [importValidation, setImportValidation] = useState<{ validCount: number; errorCount: number; duplicateCount: number; errors: any[]; duplicates: any[] } | null>(null);
 
   const [formName, setFormName] = useState('');
   const [formNationalId, setFormNationalId] = useState('');
@@ -262,18 +252,9 @@ export function MembersPage({
             ? `عرض أعضاء ${currentUser.groupName} وحساباتهم واشتراكاتهم (صلاحية عرض فقط).`
             : 'عرض ومتابعة بيانات أعضاء صندوق الإشراف وحالات اشتراكاتهم حسب المجموعات.'
         }
-action={
+        action={
             canEdit ? (
-              <div className="flex items-center gap-2 w-full sm:w-auto">
-                <button
-                  type="button"
-                  onClick={() => { setImportResult(null); setImportModalOpen(true); }}
-                  className="w-full sm:w-auto h-10 inline-flex items-center justify-center gap-2 px-4 rounded-xl bg-[#2878C8]/10 hover:bg-[#2878C8]/20 text-[#2878C8] text-sm font-semibold transition-colors cursor-pointer border border-[#2878C8]/30"
-                  data-testid="import-members-btn"
-                >
-                  <Download className="w-4 h-4" />
-                  <span>استيراد الأعضاء الرسميين (20)</span>
-                </button>
+              <div className="flex items-center justify-center w-full sm:w-auto">
                 <button
                   type="button"
                   onClick={openAddModal}
@@ -660,11 +641,18 @@ action={
                 onChange={(e) => setFormGroupId(e.target.value)}
                 className="w-full h-11 px-3.5 rounded-xl border border-slate-200 text-sm focus:outline-none focus:border-[#2878C8]"
               >
-                {groups.map((g) => (
-                  <option key={g.id} value={g.id}>
-                    {g.name}
-                  </option>
-                ))}
+                {groups.length === 0 ? (
+                  <option value="" disabled>لا يوجد مجموعات معرفة</option>
+                ) : (
+                  <>
+                    <option value="" disabled>اختر المجموعة...</option>
+                    {groups.map((g) => (
+                      <option key={g.id} value={g.id}>
+                        {g.name}
+                      </option>
+                    ))}
+                  </>
+                )}
               </select>
             </div>
 
@@ -720,36 +708,6 @@ action={
             ? `سيتم تحويل حالة العضو "${archiveTarget?.name ?? ''}" إلى موقوف مع الحفاظ الكامل على تاريخه المالي وسجلات السداد والقطات دون حذف.`
             : `هل تريد إعادة تفعيل العضو "${archiveTarget?.name ?? ''}" إلى الحالة النشطة؟`
         }
-      />
-
-      <ImportMembersModal
-        isOpen={importModalOpen}
-        onClose={() => { setImportModalOpen(false); setImportResult(null); setImportValidation(null); }}
-        onImport={async (files: File[]) => {
-          if (!files.length) return;
-          try {
-            const rows = await parseImportFile(files[0]);
-            const validation = validateAndPrepareImport(rows, members, groups);
-            setImportValidation({
-              validCount: validation.stats.validCount,
-              errorCount: validation.stats.errorCount,
-              duplicateCount: validation.stats.duplicateCount,
-              errors: validation.errors,
-              duplicates: validation.duplicates,
-            });
-            if (validation.stats.validCount > 0) {
-              const importData = convertToMemberImportData(validation.validRows);
-              const result = await handleImportOfficialMembers(importData);
-              setImportResult(result);
-            } else {
-              setImportResult({ imported: 0, skipped: 0, errors: ['لا توجد صفوف صالحة للاستيراد'], details: [] });
-            }
-          } catch (err) {
-            setImportResult({ imported: 0, skipped: 0, errors: [(err as Error).message], details: [] });
-          }
-        }}
-        result={importResult}
-        groups={groups.map(g => ({ id: g.id, name: g.name }))}
       />
     </div>
   );

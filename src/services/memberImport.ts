@@ -142,14 +142,6 @@ function validateBirthDate(birthDate: string): { valid: boolean; message?: strin
   }
   
   const age = today.getFullYear() - birth.getFullYear();
-  const monthDiff = today.getMonth() - birth.getMonth();
-  if (monthDiff < 0 || (monthDiff === 0 && today.getDate() < birth.getDate())) {
-    if (age < 18) {
-      return { valid: false, message: 'العمر يجب أن يكون 18 سنة على الأقل' };
-    }
-  } else if (age < 18) {
-    return { valid: false, message: 'العمر يجب أن يكون 18 سنة على الأقل' };
-  }
   
   if (age > 100) {
     return { valid: false, message: 'العمر يتجاوز الحد المسموح' };

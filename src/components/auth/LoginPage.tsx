@@ -5,33 +5,41 @@ import { useAuth } from '../../contexts/AuthContext';
 import { useNavigate, useLocation } from 'react-router-dom';
 
 export function LoginPage() {
-  const { login, loading: authLoading } = useAuth();
+  const { login, loading: authLoading, globalLoading } = useAuth();
   const navigate = useNavigate();
   const location = useLocation();
 
-  const [username, setUsername] = useState('m.mohsen');
+  const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState('');
-  const [isLoading, setIsLoading] = useState(false);
 
   const from = (location.state as any)?.from?.pathname || '/dashboard';
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
-    setIsLoading(true);
-
+    
+    // Client-side validation
+    if (!username.trim()) {
+      setError('يرجى إدخال اسم المستخدم');
+      return;
+    }
+    if (!password) {
+      setError('يرجى إدخال كلمة المرور');
+      return;
+    }
+    
     const result = await login(username.trim(), password);
     if (!result.ok) {
       setError(result.error || 'حدث خطأ في تسجيل الدخول');
-      setIsLoading(false);
       return;
     }
 
-    setIsLoading(false);
     navigate(from, { replace: true });
   };
+
+  const isLoading = globalLoading || authLoading;
 
   return (
     <>
@@ -86,27 +94,28 @@ export function LoginPage() {
                   >
                     كلمة المرور
                   </label>
-                  <div className="relative">
-                    <Lock className="w-4 h-4 text-[#748399] absolute right-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-                    <input
-                      id="login-password"
-                      type={showPassword ? 'text' : 'password'}
-                      value={password}
-                      onChange={(e) => setPassword(e.target.value)}
-                      placeholder="أدخل كلمة المرور"
-                      disabled={isLoading || authLoading}
-                      className="w-full h-11 pr-10 pl-11 rounded-xl border border-slate-200 bg-[#F8FAFC] text-sm text-[#172B45] focus:bg-white focus:outline-none focus:border-[#2878C8] focus:ring-2 focus:ring-[#2878C8]/15 transition-all disabled:opacity-50 disabled:cursor-not-allowed"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => setShowPassword((v) => !v)}
-                      disabled={isLoading || authLoading}
-                      className="absolute left-3 top-1/2 -translate-y-1/2 text-[#748399] hover:text-[#172B45] p-3 disabled:opacity-50 disabled:cursor-not-allowed min-w-[44px] min-h-[44px] flex items-center justify-center"
-                      aria-label={showPassword ? 'إخفاء كلمة المرور' : 'إظهار كلمة المرور'}
-                    >
-                      {showPassword ? <EyeOff className="w-5 h-5" /> : <Eye className="w-5 h-5" />}
-                    </button>
-                  </div>
+                   <div className="relative">
+                     <Lock className="w-4 h-4 text-[#748399] absolute right-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                     <input
+                       id="login-password"
+                       type={showPassword ? 'text' : 'password'}
+                       value={password}
+                       onChange={(e) => setPassword(e.target.value)}
+                       placeholder="أدخل كلمة المرور"
+                       disabled={isLoading || authLoading}
+                       className="w-full h-11 pr-10 pl-11 rounded-xl border border-slate-200 bg-[#F8FAFC] text-sm text-[#172B45] focus:bg-white focus:outline-none focus:border-[#2878C8] focus:ring-2 focus:ring-[#2878C8]/15 transition-all disabled:opacity-50 disabled:cursor-not-allowed"
+                     />
+                     <button
+                       type="button"
+                       onClick={() => setShowPassword((v) => !v)}
+                       disabled={isLoading || authLoading}
+                       className="absolute left-3 top-1/2 -translate-y-1/2 text-[#748399] hover:text-[#172B45] p-3 disabled:opacity-50 disabled:cursor-not-allowed min-w-[44px] min-h-[44px] flex items-center justify-center"
+                       aria-label={showPassword ? 'إخفاء كلمة المرور' : 'إظهار كلمة المرور'}
+                       aria-pressed={showPassword}
+                     >
+                       {showPassword ? <EyeOff className="w-5 h-5" /> : <Eye className="w-5 h-5" />}
+                     </button>
+                   </div>
                 </div>
 
                 <button

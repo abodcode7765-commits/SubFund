@@ -87,7 +87,7 @@ export function StatusIndicator({
     success: 'text-[#16A36A] bg-[#16A36A]/10',
     danger: 'text-[#DC5555] bg-[#DC5555]/10',
     warning: 'text-[#C67B1B] bg-[#E99A35]/14',
-    neutral: 'text-[#748399] bg-[#F1F5F9]',
+    neutral: 'text-[#4A5568] bg-[#F1F5F9]',  // Better contrast
     info: 'text-[#2878C8] bg-[#EAF3FC]',
   };
 
@@ -154,14 +154,14 @@ export function StatCard({
     >
       <div className="flex items-start justify-between gap-3">
         <div className="min-w-0 flex-1">
-          <p className="text-xs sm:text-sm font-medium text-[#748399] truncate">{title}</p>
+          <p className="text-xs sm:text-sm font-medium text-[#4A5568] truncate">{title}</p>
           <p
             className={`mt-2 text-xl sm:text-2xl font-bold tracking-tight tabular-nums break-words ${valueColorMap[accent]}`}
           >
             {value}
           </p>
           {subtitle && (
-<p className="mt-1.5 text-xs text-[#748399] line-clamp-2">{subtitle}</p>
+            <p className="mt-1.5 text-xs text-[#4A5568] line-clamp-2">{subtitle}</p>
           )}
         </div>
         <div className={`w-10 h-10 sm:w-11 sm:h-11 rounded-xl flex items-center justify-center shrink-0 ${accentMap[accent]}`}>
@@ -336,8 +336,8 @@ export function NotificationCenter({
     return colorMap[type] || 'text-[#748399] bg-[#F1F5F9]';
   };
 
-  const formatTime = (date: Date) => {
-    const d = new Date(date);
+  const formatTime = (date: Date | { toDate: () => Date }) => {
+    const d = date instanceof Date ? date : date.toDate();
     const now = new Date();
     const diffMs = now.getTime() - d.getTime();
     const diffMins = Math.floor(diffMs / 60000);
@@ -356,6 +356,16 @@ export function NotificationCenter({
       loadNotifications(page + 1, true);
     }
   };
+
+  // Mobile-friendly select styles
+  const selectStyle = `
+    w-full h-11 px-3.5 rounded-xl border border-slate-200 text-sm 
+    focus:outline-none focus:border-[#2878C8] 
+    bg-white text-[#172B45]
+    appearance-none
+    cursor-pointer
+    min-height: 44px; /* iOS minimum touch target */
+  `.trim().replace(/\s+/g, ' ');
 
   return (
     <div className="fixed inset-0 z-50 flex flex-col bg-white max-w-md w-full max-h-[90vh] lg:max-h-[calc(100vh-80px)]">
@@ -395,7 +405,7 @@ export function NotificationCenter({
           className={`flex-1 h-8 rounded-lg text-xs font-semibold transition-colors ${
             filter === 'all'
               ? 'bg-[#2878C8] text-white'
-              : 'bg-white text-[#748399] hover:bg-[#F1F5F9]'
+              : 'bg-white text-[#4A5568] hover:bg-[#F1F5F9]'
           }`}
         >
           <span className="flex items-center justify-center gap-1.5">
@@ -413,7 +423,7 @@ export function NotificationCenter({
           className={`flex-1 h-8 rounded-lg text-xs font-semibold transition-colors ${
             filter === 'unread'
               ? 'bg-[#DC5555] text-white'
-              : 'bg-white text-[#748399] hover:bg-[#F1F5F9]'
+              : 'bg-white text-[#4A5568] hover:bg-[#F1F5F9]'
           }`}
         >
           <span className="flex items-center justify-center gap-1.5">
@@ -428,38 +438,37 @@ export function NotificationCenter({
       </div>
 
       {/* Notifications List */}
-      <div className="flex-1 overflow-y-auto">
+      <div className="flex-1 overflow-y-auto lg:pb-0 pb-14">
         {loading && notifications.length === 0 ? (
           <div className="flex items-center justify-center h-64">
             <div className="w-8 h-8 border-4 border-[#2878C8] border-t-transparent rounded-full animate-spin" />
           </div>
-        ) : notifications.length === 0 ? (
+) : notifications.length === 0 ? (
           <div className="flex flex-col items-center justify-center h-64 text-center px-6">
             <BellOff className="w-16 h-16 text-[#CBD5E1] mb-4" />
-            <h3 className="text-base font-semibold text-[#748399] mb-1">
+            <h3 className="text-base font-semibold text-[#4A5568] mb-1">
               {filter === 'unread' ? 'لا توجد إشعارات غير مقروءة' : 'لا توجد إشعارات'}
             </h3>
-            <p className="text-xs text-[#94A3B8]">
+            <p className="text-xs text-[#718096]">
               {filter === 'unread' 
                 ? 'جميع الإشعارات مقروءة' 
                 : 'ستظهر الإشعارات هنا عند حدوث أحداث جديدة'}
-            </p>
+              </p>
           </div>
         ) : (
           <div className="divide-y divide-slate-100">
-            {notifications.map((notification) => {
-              const Icon = getNotificationIcon(notification.type);
-              const colorClass = getNotificationColor(notification.type);
-              
-              return (
-                <button
-                  key={notification.id}
-                  type="button"
-                  onClick={() => handleNotificationClick(notification)}
-                  className={`w-full p-4 flex items-start gap-3 text-right hover:bg-[#F8FAFC] transition-colors cursor-pointer ${
-                    !notification.read ? 'bg-[#EAF3FC]/50' : ''
-                  }`}
-                >
+              {notifications.map((notification) => {
+                const Icon = getNotificationIcon(notification.type);
+                const colorClass = getNotificationColor(notification.type);
+                
+                return (
+                  <div
+                    key={notification.id}
+                    onClick={() => handleNotificationClick(notification)}
+                    className={`w-full p-4 flex items-start gap-3 text-right hover:bg-[#F8FAFC] transition-colors cursor-pointer ${
+                      !notification.read ? 'bg-[#EAF3FC]/50' : ''
+                    }`}
+                  >
                   <div className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${colorClass}`}>
                     <Icon className="w-5 h-5" />
                   </div>
@@ -472,16 +481,16 @@ export function NotificationCenter({
                         <span className="w-2 h-2 rounded-full bg-[#2878C8] shrink-0 mt-1" />
                       )}
                     </div>
-                    <p className="text-xs text-[#748399] mt-1 line-clamp-2 leading-relaxed">
+                    <p className="text-xs text-[#4A5568] mt-1 line-clamp-2 leading-relaxed">
                       {notification.description}
                     </p>
-                    <div className="flex items-center gap-3 mt-2 text-[10px] text-[#94A3B8]">
+                    <div className="flex items-center gap-3 mt-2 text-[10px] text-[#718096]">
                       <span className="flex items-center gap-1">
                         <Clock className="w-3 h-3" />
                         {formatTime(notification.createdAt)}
                       </span>
                       {notification.entityType && (
-                        <span className="px-2 py-0.5 rounded text-[9px] font-medium bg-[#F1F5F9] text-[#748399]">
+                        <span className="px-2 py-0.5 rounded text-[9px] font-medium bg-[#F1F5F9] text-[#4A5568]">
                           {notification.entityType}
                         </span>
                       )}
@@ -494,7 +503,7 @@ export function NotificationCenter({
                         e.stopPropagation();
                         handleDelete(notification.id);
                       }}
-                      className="p-1.5 rounded text-[#94A3B8] hover:text-[#DC5555] hover:bg-[#DC5555]/10 transition-colors"
+                      className="p-1.5 rounded text-[#718096] hover:text-[#DC5555] hover:bg-[#DC5555]/10 transition-colors"
                       aria-label="حذف الإشعار"
                     >
                       <Trash2 className="w-4 h-4" />
@@ -512,9 +521,9 @@ export function NotificationCenter({
                         <Check className="w-4 h-4" />
                       </button>
                     )}
+                    </div>
                   </div>
-                </button>
-              );
+                );
             })}
             
             {hasMore && (
@@ -554,7 +563,7 @@ export function PageHeader({
     <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 sm:gap-4 mb-5 sm:mb-6">
       <div className="min-w-0">
         <h1 className="text-lg sm:text-2xl font-bold text-[#172B45] leading-snug">{title}</h1>
-        <p className="mt-1 text-xs sm:text-sm text-[#748399] leading-relaxed">{description}</p>
+        <p className="mt-1 text-xs sm:text-sm text-[#4A5568] leading-relaxed">{description}</p>
       </div>
       {action && (
         <div className="w-full sm:w-auto shrink-0 flex flex-wrap items-center gap-2 sm:gap-2.5">
@@ -698,7 +707,7 @@ export function ImportMembersModal({
   onClose: () => void;
   onImport: (files: File[]) => Promise<void>;
   result: { imported: number; skipped: number; errors: string[]; details: string[] } | null;
-  groups: { id: string; name: string }[];
+  groups: Group[];
 }) {
   const [step, setStep] = useState<'upload' | 'preview' | 'confirm' | 'result'>('upload');
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
@@ -1114,7 +1123,7 @@ export function EmptyState({
         <Icon className="w-7 h-7" />
       </div>
       <h3 className="mt-4 text-base font-bold text-[#172B45]">{title}</h3>
-      <p className="mt-1.5 text-sm text-[#748399] max-w-md mx-auto leading-relaxed">{description}</p>
+      <p className="mt-1.5 text-sm text-[#4A5568] max-w-md mx-auto leading-relaxed">{description}</p>
       {action && <div className="mt-5">{action}</div>}
     </div>
   );
@@ -1132,7 +1141,9 @@ export function ToastBanner({
   const colors =
     toast.type === 'warning'
       ? 'bg-[#172B45] border-[#E99A35]'
-      : 'bg-[#123B70] border-[#2878C8]';
+      : toast.type === 'success'
+        ? 'bg-[#16A36A] border-[#16A36A]'
+        : 'bg-[#123B70] border-[#2878C8]';
 
   return (
     <div className="fixed bottom-20 lg:bottom-6 left-4 right-4 sm:left-6 sm:right-auto z-50 max-w-sm no-print">
@@ -1151,6 +1162,54 @@ export function ToastBanner({
         >
           <X className="w-4 h-4" />
         </button>
+      </div>
+    </div>
+  );
+}
+
+/**
+ * NetworkErrorOverlay - Shows a full-screen overlay with blur background
+ * when network connectivity is lost. Disables touch interactions on the
+ * underlying content to prevent accidental clicks.
+ */
+export function NetworkErrorOverlay({
+  isVisible,
+  onRetry,
+}: {
+  isVisible: boolean;
+  onRetry: () => void;
+}) {
+  if (!isVisible) return null;
+
+  return (
+    <div
+      className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-black/50 backdrop-blur-sm"
+      role="alert"
+      aria-live="assertive"
+      aria-modal="true"
+    >
+      <div
+        className="w-full max-w-md bg-white rounded-2xl shadow-2xl border border-slate-200 p-6 text-center animate-slide-down"
+        style={{ touchAction: 'none' }} // Disable touch on overlay content
+      >
+        <div className="w-16 h-16 mx-auto mb-4 rounded-full bg-[#DC5555]/10 flex items-center justify-center">
+          <AlertCircle className="w-8 h-8 text-[#DC5555]" />
+        </div>
+        <h2 className="text-lg font-bold text-[#172B45] mb-2">انقطع الاتصال</h2>
+        <p className="text-sm text-[#4A5568] mb-6 leading-relaxed">
+          يتعذر الوصول إلى الخادم. يرجى التحقق من اتصالك بالإنترنت والمحاولة مرة أخرى.
+        </p>
+        <button
+          type="button"
+          onClick={onRetry}
+          className="w-full h-11 rounded-xl bg-[#2878C8] hover:bg-[#123B70] text-white text-base font-bold transition-colors cursor-pointer flex items-center justify-center gap-2"
+        >
+          <Loader2 className="w-5 h-5 animate-spin" />
+          <span>إعادة المحاولة</span>
+        </button>
+        <p className="mt-4 text-xs text-[#748399]">
+          ستتم إعادة المحاولة تلقائياً عند استعادة الاتصال
+        </p>
       </div>
     </div>
   );

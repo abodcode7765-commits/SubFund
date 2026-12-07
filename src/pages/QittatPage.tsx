@@ -15,10 +15,14 @@ import { Member, MemberDirectoryEntry, Qitta, QittaParticipant, QittaStatus, Sys
 import { Modal, PageHeader, StatCard, StatusIndicator } from '../components/ui/SharedUI';
 import {
   addCurrency,
+  computeMemberYearTotals,
   distributeAmountExactly,
   formatCurrency,
   fromHalalas,
+  getDefaultActiveYear,
   getTodayIsoDate,
+  isEligibleForFund,
+  roundCurrency,
   subtractCurrency,
   toHalalas,
 } from '../utils/formatters';
@@ -97,14 +101,19 @@ export function QittatPage({
     return members;
   }, [isCatManager, memberDirectory, members]);
 
+  // Eligible members for qitta (15+ years old)
+  const eligibleMembers = useMemo(() => {
+    return memberDataSource.filter((m) => isEligibleForFund(m.birthDate));
+  }, [memberDataSource]);
+
   // Initialize selectedParticipantIds after memberDataSource is available
   useEffect(() => {
-    if (selectedParticipantIds.length === 0 && memberDataSource.length > 0) {
+    if (selectedParticipantIds.length === 0 && eligibleMembers.length > 0) {
       setSelectedParticipantIds(
-        memberDataSource.filter((m) => m.memberStatus === 'نشط').slice(0, 5).map((m) => m.id)
+        eligibleMembers.filter((m) => m.memberStatus === 'نشط').slice(0, 5).map((m) => m.id)
       );
     }
-  }, [memberDataSource, selectedParticipantIds.length]);
+  }, [eligibleMembers, selectedParticipantIds.length]);
 
   const equalSharesPreview = useMemo(() => {
     const shares = distributeAmountExactly(totalAmount, selectedParticipantIds.length);
@@ -218,6 +227,7 @@ export function QittatPage({
         shareAmount: share,
         paidAmount: 0,
         status: 'لم يدفع',
+        groupId: mem?.groupId ?? '',
       };
     });
 
@@ -901,19 +911,25 @@ export function QittatPage({
             </div>
 
             <div className="max-h-40 overflow-y-auto grid grid-cols-2 sm:grid-cols-3 gap-2 p-2.5 rounded-xl border border-slate-200 bg-[#F8FAFC]">
-              {members.map((m) => {
-                const checked = selectedParticipantIds.includes(m.id);
-                return (
-                  <button
-                    key={m.id}
-                    type="button"
-                    onClick={() => toggleParticipant(m.id)}
-                    className={'h-9 px-2.5 rounded-lg text-xs font-semibold text-right border transition-colors cursor-pointer truncate ' + (checked ? 'bg-[#2878C8] text-white border-[#2878C8]' : 'bg-white text-[#172B45] border-slate-200')}
-                  >
-                    {m.name}
-                  </button>
-                );
-              })}
+              {eligibleMembers.length === 0 ? (
+                <div className="col-span-full text-center py-4 text-sm text-[#748399]">
+                  لا يوجد أعضاء مؤهلين للمشاركة (العمر أقل من 15 سنة). يرجى إضافة أعضاء أولاً.
+                </div>
+              ) : (
+                eligibleMembers.map((m) => {
+                  const checked = selectedParticipantIds.includes(m.id);
+                  return (
+                    <button
+                      key={m.id}
+                      type="button"
+                      onClick={() => toggleParticipant(m.id)}
+                      className={'h-9 px-2.5 rounded-lg text-xs font-semibold text-right border transition-colors cursor-pointer truncate ' + (checked ? 'bg-[#2878C8] text-white border-[#2878C8]' : 'bg-white text-[#172B45] border-slate-200')}
+                    >
+                      {m.name}
+                    </button>
+                  );
+                }                )
+              )}
             </div>
 
             {distributionMode === 'custom' && selectedParticipantIds.length > 0 && (
@@ -922,7 +938,7 @@ export function QittatPage({
                   تحديد نصيب كل مشارك بالريال:
                 </div>
                 {selectedParticipantIds.map((pid) => {
-                  const mem = members.find((m) => m.id === pid);
+                  const mem = eligibleMembers.find((m) => m.id === pid);
                   const val = customShares[pid] ?? equalSharesPreview[pid] ?? 0;
                   return (
                     <div key={pid} className="flex items-center justify-between gap-3">

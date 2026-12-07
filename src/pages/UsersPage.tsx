@@ -9,16 +9,19 @@ import {
   Pencil,
   AlertCircle,
   Info,
-  Key,
+  Lock,
   RotateCcw,
   Loader2,
+  Eye,
+  EyeOff,
+  CheckCircle,
 } from 'lucide-react';
 import { Group, PageId, SystemUser, UserRole } from '../types';
 import { NAV_ITEMS } from '../components/layout/Sidebar';
 import { Modal, PageHeader, StatusIndicator } from '../components/ui/SharedUI';
-import { adminResetPassword, generateTemporaryPassword } from '../services/passwordRecovery';
+import { adminResetPassword, adminSetPassword, generateTemporaryPassword } from '../services/passwordRecovery';
 
-const ROLE_DEFAULT_PERMISSIONS: Record<UserRole, PageId[]> = {
+export const ROLE_DEFAULT_PERMISSIONS: Record<UserRole, PageId[]> = {
   'مدير الصندوق': NAV_ITEMS.map((n) => n.id),
   'رئيس المجموعة': ['dashboard', 'members', 'groups', 'subscriptions', 'overdue', 'reports'],
   'مسؤول القطات': ['qittat'],
@@ -33,15 +36,21 @@ export function UsersPage({
 }: {
   users: SystemUser[];
   groups: Group[];
-  onAddUser: (user: Omit<SystemUser, 'id' | 'createdAt'>) => { ok: boolean; error?: string };
-  onUpdateUser: (user: SystemUser) => { ok: boolean; error?: string };
+  onAddUser: (user: Omit<SystemUser, 'id' | 'createdAt'>) => Promise<{ ok: boolean; error?: string }>;
+  onUpdateUser: (user: SystemUser) => Promise<{ ok: boolean; error?: string }>;
   onToggleUserStatus: (userId: string) => void;
 }) {
   const [modalOpen, setModalOpen] = useState(false);
   const [editingUser, setEditingUser] = useState<SystemUser | null>(null);
-  const [resetPasswordModalOpen, setResetPasswordModalOpen] = useState(false);
-  const [resettingUser, setResettingUser] = useState<SystemUser | null>(null);
-  const [resetPasswordLoading, setResetPasswordLoading] = useState(false);
+  const [setPasswordModalOpen, setSetPasswordModalOpen] = useState(false);
+  const [settingPasswordUser, setSettingPasswordUser] = useState<SystemUser | null>(null);
+  const [setPasswordLoading, setSetPasswordLoading] = useState(false);
+  const [newPassword, setNewPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
+  const [showNewPassword, setShowNewPassword] = useState(false);
+  const [showConfirmPassword, setShowConfirmPassword] = useState(false);
+  const [setPasswordError, setSetPasswordError] = useState('');
+  const [actionLoading, setActionLoading] = useState<{ userId: string; action: 'disable' | 'enable' } | null>(null);
 
   const [name, setName] = useState('');
   const [username, setUsername] = useState('');
@@ -88,12 +97,66 @@ export function UsersPage({
     setModalOpen(true);
   };
 
-  const openResetPasswordModal = (u: SystemUser) => {
-    setResettingUser(u);
-    setResetPasswordModalOpen(true);
+  const openSetPasswordModal = (u: SystemUser) => {
+    setSettingPasswordUser(u);
+    setNewPassword('');
+    setConfirmPassword('');
+    setShowNewPassword(false);
+    setShowConfirmPassword(false);
+    setSetPasswordError('');
+    setSetPasswordModalOpen(true);
+  };
+
+  const handleNewPasswordChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    setNewPassword(e.target.value);
+  };
+
+  const validatePasswordForm = () => {
+    if (!newPassword) {
+      setSetPasswordError('يرجى إدخال كلمة المرور الجديدة');
+      return false;
+    }
+    if (newPassword.length < 8) {
+      setSetPasswordError('كلمة المرور الجديدة يجب أن تكون 8 أحرف على الأقل');
+      return false;
+    }
+    if (newPassword !== confirmPassword) {
+      setSetPasswordError('كلمة المرور الجديدة وتأكيدها غير متطابقين');
+      return false;
+    }
+    return true;
+  };
+
+  const handleSetPassword = async () => {
+    setSetPasswordError('');
+
+    if (!validatePasswordForm()) return;
+    if (!settingPasswordUser) return;
+
+    setSetPasswordLoading(true);
+    try {
+      const result = await adminSetPassword('', settingPasswordUser.id, newPassword);
+      if (result.ok) {
+        setSetPasswordModalOpen(false);
+        setSettingPasswordUser(null);
+        setNewPassword('');
+        setConfirmPassword('');
+      } else {
+        setSetPasswordError(result.error || 'فشل تعيين كلمة المرور');
+      }
+    } catch (err) {
+      setSetPasswordError('حدث خطأ غير متوقع، يرجى المحاولة مرة أخرى');
+    } finally {
+      setSetPasswordLoading(false);
+    }
   };
 
   const handleRoleChange = (nextRole: UserRole) => {
+    // Prevent changing Fund Manager's role
+    if (editingUser?.role === 'مدير الصندوق' && nextRole !== 'مدير الصندوق') {
+      setFormError('لا يمكن تغيير دور مدير الصندوق.');
+      return;
+    }
     setRole(nextRole);
     setPermissions(ROLE_DEFAULT_PERMISSIONS[nextRole]);
     setFormError('');
@@ -105,7 +168,7 @@ export function UsersPage({
     );
   };
 
-  const handleSave = (e: React.FormEvent) => {
+  const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
     setFormError('');
 
@@ -125,7 +188,7 @@ export function UsersPage({
     const cleanUsername = username.trim().toLowerCase();
     if (
       users.some(
-        (ex) => ex.id !== editingUser?.id && ex.username.toLowerCase() === cleanUsername
+        (ex) => ex.id !== editingUser?.id && ex.username?.toLowerCase() === cleanUsername
       )
     ) {
       setFormError(
@@ -139,14 +202,14 @@ export function UsersPage({
     // Ensure only one non-manager user holds 'qittat' permission at a time
     if (wantsQittaExclusive && existingQittaManager) {
       const cleanedPerms = existingQittaManager.permissions.filter((p) => p !== 'qittat');
-      onUpdateUser({
+      await onUpdateUser({
         ...existingQittaManager,
         permissions: cleanedPerms.length > 0 ? cleanedPerms : ['dashboard'],
       });
     }
 
     if (editingUser) {
-      const res = onUpdateUser({
+      const res = await onUpdateUser({
         ...editingUser,
         name: name.trim(),
         username: username.trim(),
@@ -159,11 +222,12 @@ export function UsersPage({
         permissions,
       });
       if (!res.ok) {
-        setFormError(res.error ?? 'تعذر حفظ التعديلات.');
+        const friendlyError = getFriendlyError(res.error);
+        setFormError(friendlyError);
         return;
       }
     } else {
-      const res = onAddUser({
+      const res = await onAddUser({
         name: name.trim(),
         username: username.trim(),
         role,
@@ -177,12 +241,54 @@ export function UsersPage({
         password: password.trim(),
       });
       if (!res.ok) {
-        setFormError(res.error ?? 'تعذر إنشاء المستخدم.');
+        const friendlyError = getFriendlyError(res.error);
+        setFormError(friendlyError);
         return;
       }
     }
 
     setModalOpen(false);
+  };
+
+  // Convert backend error codes to user-friendly Arabic messages
+  const getFriendlyError = (error?: string): string => {
+    if (!error) return 'حدث خطأ غير متوقع. يرجى المحاولة مرة أخرى.';
+    switch (error) {
+      case 'FUND_MANAGER_ROLE_IMMUTABLE':
+        return 'لا يمكن تغيير دور مدير الصندوق. هذا الحساب محمي.';
+      case 'FUND_MANAGER_CANNOT_DISABLE':
+        return 'لا يمكن تعطيل حساب مدير الصندوق. هذا الحساب محمي.';
+      case 'FUND_MANAGER_CRITICAL_PERMISSIONS_REQUIRED':
+        return 'يجب الاحتفاظ بجميع الصلاحيات الأساسية لمدير الصندوق.';
+      case 'DUPLICATE_USERNAME':
+        return 'اسم المستخدم مسجل مسبقاً.';
+      case 'DUPLICATE_NATIONAL_ID':
+        return 'رقم الهوية مسجل لعضو آخر.';
+      case 'GROUP_NOT_FOUND':
+        return 'المجموعة المحددة غير موجودة.';
+      default:
+        return error;
+    }
+  };
+
+  const handleToggleStatusWithLoading = async (userId: string, currentStatus: 'نشط' | 'معطل') => {
+    if (userId === users.find(u => u.id === userId)?.id && userId === users.find(u => u.id === userId)?.id) {
+      // Check if it's the current user
+      const currentUser = users.find(u => u.id === userId);
+      if (currentUser && currentUser.id === users.find(u => u.id === userId)?.id) {
+        // We'll let the handler handle this check
+      }
+    }
+    
+    const action = currentStatus === 'نشط' ? 'disable' : 'enable';
+    setActionLoading({ userId, action });
+    onToggleUserStatus(userId);
+    
+    // Reset loading after a short delay (the handler is async but doesn't return a promise we can await)
+    // The handler will show a notification when done
+    setTimeout(() => {
+      setActionLoading(null);
+    }, 1500);
   };
 
   return (
@@ -258,68 +364,88 @@ export function UsersPage({
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 text-sm">
-              {users.map((u) => (
-                <tr key={u.id} className="hover:bg-[#F8FAFC]">
-                  <td className="py-3.5 px-4 font-bold text-[#172B45] whitespace-nowrap">
-                    {u.name}
-                  </td>
-                  <td className="py-3.5 px-4 text-xs text-[#748399] font-mono" dir="ltr">
-                    {u.username}
-                  </td>
-                  <td className="py-3.5 px-4 text-xs font-bold text-[#123B70] whitespace-nowrap">
-                    {u.role}
-                  </td>
-                  <td className="py-3.5 px-4 text-xs text-[#172B45] whitespace-nowrap">
-                    {u.groupName}
-                  </td>
-                  <td className="py-3.5 px-4 text-xs text-[#748399]">
-                    {u.permissions.length === NAV_ITEMS.length
-                      ? `كافة الصفحات (${NAV_ITEMS.length})`
-                      : u.role === 'مسؤول القطات'
-                        ? 'قسم القطات فقط'
-                        : `${u.permissions.length} صفحات`}
-                  </td>
-                  <td className="py-3.5 px-4 whitespace-nowrap">
-                    <StatusIndicator
-                      label={u.status}
-                      tone={u.status === 'نشط' ? 'success' : 'neutral'}
-                    />
-                  </td>
-                  <td className="py-3.5 px-4 text-xs text-[#748399] tabular-nums whitespace-nowrap">
-                    {u.createdAt}
-                  </td>
-                  <td className="py-3.5 px-4 whitespace-nowrap">
-                    <div className="flex items-center justify-center gap-2">
-                      <button
-                        type="button"
-                        onClick={() => openEditModal(u)}
-                        className="h-8 px-2.5 rounded-lg bg-[#EAF3FC] hover:bg-[#2878C8] text-[#123B70] hover:text-white text-xs font-semibold inline-flex items-center gap-1 transition-colors cursor-pointer"
-                      >
-                        <Pencil className="w-3.5 h-3.5" />
-                        <span>تعديل</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => onToggleUserStatus(u.id)}
-                        className="h-8 px-3 rounded-lg bg-slate-100 hover:bg-slate-200 text-xs font-semibold text-[#172B45] transition-colors cursor-pointer"
-                      >
-                        {u.status === 'نشط' ? 'تعطيل' : 'تفعيل'}
-                      </button>
-                      {u.role !== 'مدير الصندوق' && (
+              {users.map((u) => {
+                const isActionLoading = actionLoading?.userId === u.id;
+                return (
+                  <tr key={u.id} className="hover:bg-[#F8FAFC]">
+                    <td className="py-3.5 px-4 font-bold text-[#172B45] whitespace-nowrap">
+                      {u.name}
+                    </td>
+                    <td className="py-3.5 px-4 text-xs text-[#748399] font-mono" dir="ltr">
+                      {u.username}
+                    </td>
+                    <td className="py-3.5 px-4 text-xs font-bold text-[#123B70] whitespace-nowrap">
+                      {u.role}
+                    </td>
+                    <td className="py-3.5 px-4 text-xs text-[#172B45] whitespace-nowrap">
+                      {u.groupName}
+                    </td>
+                    <td className="py-3.5 px-4 text-xs text-[#748399]">
+                      {u.permissions.length === NAV_ITEMS.length
+                        ? `كافة الصفحات (${NAV_ITEMS.length})`
+                        : u.role === 'مسؤول القطات'
+                          ? 'قسم القطات فقط'
+                          : `${u.permissions.length} صفحات`}
+                    </td>
+                    <td className="py-3.5 px-4 whitespace-nowrap">
+                      <StatusIndicator
+                        label={u.status}
+                        tone={u.status === 'نشط' ? 'success' : 'neutral'}
+                      />
+                    </td>
+                    <td className="py-3.5 px-4 text-xs text-[#748399] tabular-nums whitespace-nowrap">
+                      {u.createdAt}
+                    </td>
+                    <td className="py-3.5 px-4 whitespace-nowrap">
+                      <div className="flex items-center justify-center gap-2">
                         <button
                           type="button"
-                          onClick={() => openResetPasswordModal(u)}
-                          className="h-8 px-2.5 rounded-lg bg-[#FDF2F2] hover:bg-[#DC5555]/10 text-[#DC5555] hover:text-[#b91c1c] text-xs font-semibold inline-flex items-center gap-1 transition-colors cursor-pointer"
-                          title="إعادة تعيين كلمة المرور"
+                          onClick={() => openEditModal(u)}
+                          disabled={isActionLoading}
+                          className="h-8 px-2.5 rounded-lg bg-[#EAF3FC] hover:bg-[#2878C8] text-[#123B70] hover:text-white text-xs font-semibold inline-flex items-center gap-1 transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
                         >
-                          <Key className="w-3.5 h-3.5" />
+                          <Pencil className="w-3.5 h-3.5" />
+                          <span>تعديل</span>
+                        </button>
+                        {u.role !== 'مدير الصندوق' && (
+                          <button
+                            type="button"
+                            onClick={() => handleToggleStatusWithLoading(u.id, u.status)}
+                            disabled={isActionLoading}
+                            className="h-8 px-3 rounded-lg bg-slate-100 hover:bg-slate-200 text-xs font-semibold text-[#172B45] transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+                          >
+                            {isActionLoading && actionLoading?.action === 'disable' ? (
+                              <>
+                                <Loader2 className="w-3.5 h-3.5 animate-spin ml-1" />
+                                <span>جاري التعطيل...</span>
+                              </>
+                            ) : isActionLoading && actionLoading?.action === 'enable' ? (
+                              <>
+                                <Loader2 className="w-3.5 h-3.5 animate-spin ml-1" />
+                                <span>جاري التفعيل...</span>
+                              </>
+                            ) : (
+                              u.status === 'نشط' ? 'تعطيل' : 'تفعيل'
+                            )}
+                          </button>
+                        )}
+                        {u.role !== 'مدير الصندوق' && (
+                          <button
+                            type="button"
+                            onClick={() => openSetPasswordModal(u)}
+                            disabled={isActionLoading}
+                            className="h-8 px-2.5 rounded-lg bg-[#FDF2F2] hover:bg-[#DC5555]/10 text-[#DC5555] hover:text-[#b91c1c] text-xs font-semibold inline-flex items-center gap-1 transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+                          title="تعيين كلمة مرور جديدة"
+                        >
+                          <Lock className="w-3.5 h-3.5" />
                           <span>كلمة المرور</span>
                         </button>
-                      )}
-                    </div>
-                  </td>
-                </tr>
-              ))}
+                        )}
+                      </div>
+                    </td>
+                  </tr>
+                );
+              })}
             </tbody>
           </table>
         </div>
@@ -327,51 +453,61 @@ export function UsersPage({
 
       {/* Mobile Cards */}
       <div className="md:hidden space-y-3">
-        {users.map((u) => (
-          <div key={u.id} className="bg-white rounded-xl border border-slate-200/80 p-4 space-y-3">
-            <div className="flex items-start justify-between gap-2">
-              <div className="min-w-0">
-                <div className="text-sm font-bold text-[#172B45] truncate">{u.name}</div>
-                <div className="text-xs text-[#2878C8] font-semibold">{u.role}</div>
+        {users.map((u) => {
+          const isActionLoading = actionLoading?.userId === u.id;
+          return (
+            <div key={u.id} className="bg-white rounded-xl border border-slate-200/80 p-4 space-y-3">
+              <div className="flex items-start justify-between gap-2">
+                <div className="min-w-0">
+                  <div className="text-sm font-bold text-[#172B45] truncate">{u.name}</div>
+                  <div className="text-xs text-[#2878C8] font-semibold">{u.role}</div>
+                </div>
+                <StatusIndicator
+                  label={u.status}
+                  tone={u.status === 'نشط' ? 'success' : 'neutral'}
+                />
               </div>
-              <StatusIndicator
-                label={u.status}
-                tone={u.status === 'نشط' ? 'success' : 'neutral'}
-              />
-            </div>
-            <div className="flex items-center justify-between text-xs text-[#748399]">
-              <span>
-                المجموعة: <strong className="text-[#172B45]">{u.groupName}</strong>
-              </span>
-              <span>{u.permissions.length} صلاحيات</span>
-            </div>
-            <div className="pt-2 border-t border-slate-100 grid grid-cols-3 gap-2">
-              <button
-                type="button"
-                onClick={() => openEditModal(u)}
-                className="h-9 rounded-lg bg-[#EAF3FC] text-[#123B70] text-xs font-bold cursor-pointer"
-              >
-                تعديل الصلاحيات
-              </button>
-              <button
-                type="button"
-                onClick={() => onToggleUserStatus(u.id)}
-                className="h-9 rounded-lg bg-slate-100 text-[#172B45] text-xs font-bold cursor-pointer"
-              >
-                {u.status === 'نشط' ? 'تعطيل الحساب' : 'تفعيل الحساب'}
-              </button>
-              {u.role !== 'مدير الصندوق' && (
+              <div className="flex items-center justify-between text-xs text-[#748399]">
+                <span>
+                  المجموعة: <strong className="text-[#172B45]">{u.groupName}</strong>
+                </span>
+                <span>{u.permissions.length} صلاحيات</span>
+              </div>
+              <div className="pt-2 border-t border-slate-100 grid grid-cols-3 gap-2">
                 <button
                   type="button"
-                  onClick={() => openResetPasswordModal(u)}
-                  className="h-9 rounded-lg bg-[#FDF2F2] text-[#DC5555] text-xs font-bold cursor-pointer"
+                  onClick={() => openEditModal(u)}
+                  disabled={isActionLoading}
+                  className="h-9 rounded-lg bg-[#EAF3FC] text-[#123B70] text-xs font-bold cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
                 >
-                  كلمة المرور
+                  تعديل الصلاحيات
                 </button>
-              )}
+                {u.role !== 'مدير الصندوق' && (
+                  <button
+                    type="button"
+                    onClick={() => handleToggleStatusWithLoading(u.id, u.status)}
+                    disabled={isActionLoading}
+                    className="h-9 rounded-lg bg-slate-100 text-[#172B45] text-xs font-bold cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+                  >
+                    {isActionLoading && actionLoading?.action === 'disable' ? 'جاري التعطيل...' : 
+                     isActionLoading && actionLoading?.action === 'enable' ? 'جاري التفعيل...' :
+                     u.status === 'نشط' ? 'تعطيل الحساب' : 'تفعيل الحساب'}
+                  </button>
+                )}
+                {u.role !== 'مدير الصندوق' && (
+                  <button
+                    type="button"
+                    onClick={() => openSetPasswordModal(u)}
+                    disabled={isActionLoading}
+                    className="h-9 rounded-lg bg-[#FDF2F2] text-[#DC5555] text-xs font-bold cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+                  >
+                    كلمة المرور
+                  </button>
+                )}
+              </div>
             </div>
-          </div>
-        ))}
+          );
+        })}
       </div>
 
       {/* Create / Edit User Modal */}
@@ -428,12 +564,16 @@ export function UsersPage({
               <select
                 value={role}
                 onChange={(e) => handleRoleChange(e.target.value as UserRole)}
-                className="w-full h-11 px-3.5 rounded-xl border border-slate-200 text-sm focus:outline-none focus:border-[#2878C8]"
+                disabled={editingUser?.role === 'مدير الصندوق'}
+                className="w-full h-11 px-3.5 rounded-xl border border-slate-200 text-sm focus:outline-none focus:border-[#2878C8] disabled:bg-slate-100 disabled:cursor-not-allowed"
               >
                 <option value="مدير الصندوق">مدير الصندوق</option>
                 <option value="رئيس المجموعة">رئيس المجموعة</option>
                 <option value="مسؤول القطات">مسؤول القطات</option>
               </select>
+              {editingUser?.role === 'مدير الصندوق' && (
+                <p className="mt-1.5 text-xs text-[#748399]">لا يمكن تغيير دور مدير الصندوق</p>
+              )}
             </div>
 
             <div className={editingUser ? 'sm:col-span-2' : ''}>
@@ -446,12 +586,17 @@ export function UsersPage({
               >
                 {role === 'مدير الصندوق' ? (
                   <option value="all">جميع المجموعات</option>
+                ) : groups.length === 0 ? (
+                  <option value="" disabled>لا يوجد مجموعات معرفة</option>
                 ) : (
-                  groups.map((g) => (
-                    <option key={g.id} value={g.id}>
-                      {g.name}
-                    </option>
-                  ))
+                  <>
+                    <option value="" disabled>اختر المجموعة...</option>
+                    {groups.map((g) => (
+                      <option key={g.id} value={g.id}>
+                        {g.name}
+                      </option>
+                    ))}
+                  </>
                 )}
               </select>
             </div>
@@ -470,19 +615,26 @@ export function UsersPage({
           <div>
             <label className="block text-xs font-bold text-[#172B45] mb-2">
               الصفحات المسموح الوصول إليها ({permissions.length} من {NAV_ITEMS.length})
+              {role === 'مدير الصندوق' && (
+                <span className="ml-2 text-[10px] text-[#16A36A] font-medium">(مثبتة: وصول كامل دائماً)</span>
+              )}
             </label>
             <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 p-3 rounded-xl border border-slate-200 bg-[#F8FAFC]">
               {NAV_ITEMS.map((item) => {
                 const checked = permissions.includes(item.id);
+                const isFundManager = role === 'مدير الصندوق';
                 return (
                   <button
                     key={item.id}
                     type="button"
-                    onClick={() => togglePermission(item.id)}
-                    className={`flex items-center gap-2 h-9 px-2.5 rounded-lg text-xs font-semibold border transition-colors cursor-pointer ${
-                      checked
-                        ? 'bg-[#EAF3FC] text-[#123B70] border-[#2878C8]/50'
-                        : 'bg-white text-[#748399] border-slate-200'
+                    onClick={isFundManager ? undefined : () => togglePermission(item.id)}
+                    disabled={isFundManager}
+                    className={`flex items-center gap-2 h-9 px-2.5 rounded-lg text-xs font-semibold border transition-colors ${
+                      isFundManager
+                        ? 'bg-[#EAF3FC] text-[#123B70] border-[#2878C8]/50 cursor-not-allowed opacity-75'
+                        : checked
+                          ? 'bg-[#EAF3FC] text-[#123B70] border-[#2878C8]/50 cursor-pointer'
+                          : 'bg-white text-[#748399] border-slate-200 cursor-pointer'
                     }`}
                   >
                     {checked ? (
@@ -522,91 +674,159 @@ export function UsersPage({
         </form>
       </Modal>
 
-      {/* Reset Password Modal */}
+      {/* Set New Password Modal */}
       <Modal
-        isOpen={resetPasswordModalOpen}
-        onClose={() => { setResetPasswordModalOpen(false); setResettingUser(null); }}
-        title="إعادة تعيين كلمة المرور"
-        subtitle={resettingUser ? `إعادة تعيين كلمة مرور المستخدم: ${resettingUser.name} (${resettingUser.username})` : ''}
+        isOpen={setPasswordModalOpen}
+        onClose={() => { setSetPasswordModalOpen(false); setSettingPasswordUser(null); }}
+        title="تعيين كلمة مرور جديدة"
+        subtitle={settingPasswordUser ? `تعيين كلمة مرور للمستخدم: ${settingPasswordUser.name} (${settingPasswordUser.username})` : ''}
         size="md"
       >
         <div className="space-y-4">
           <div className="p-4 rounded-xl bg-[#F8FAFC] border border-slate-200/80 text-sm text-[#748399]">
-            <p className="font-semibold text-[#172B45] mb-2">ستتم العملية التالية:</p>
+            <p className="font-semibold text-[#172B45] mb-2">سيتم تعيين كلمة المرور التالية:</p>
             <ul className="list-disc list-inside space-y-1 text-[13px]">
-              <li>إنشاء كلمة مرور مؤقتة قوية</li>
-              <li>تعيين علامة "يجب تغيير كلمة المرور" للمستخدم</li>
-              <li>إبطال جميع جلسات المستخدم الحالية</li>
-              <li>يجب على المستخدم تغيير كلمة المرور عند تسجيل الدخول التالي</li>
+              <li>كلمة المرور التي تحددها أدناه</li>
+              <li>لن يُطلب من المستخدم تغيير كلمة المرور عند الدخول التالي</li>
+              <li>سيتم إبطال جميع جلسات المستخدم الحالية</li>
             </ul>
           </div>
 
-          <div className="p-3 rounded-xl bg-[#ECFDF5] border border-[#16A36A]/25 flex items-center justify-between">
-            <div className="flex items-center gap-2">
-              <span className="text-xs font-semibold text-[#16A36A]">كلمة المرور المؤقتة:</span>
-              <code className="px-2 py-1 bg-white rounded text-sm font-mono text-[#172B45] border border-slate-200" dir="ltr">
-                {resettingUser && generateTemporaryPassword(12)}
-              </code>
+          {/* New Password */}
+          <div>
+            <label htmlFor="new-password" className="block text-sm font-semibold text-[#172B45] mb-1.5">
+              كلمة المرور الجديدة
+            </label>
+            <div className="relative">
+              <Lock className="w-4 h-4 text-[#748399] absolute right-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                id="new-password"
+                type={showNewPassword ? 'text' : 'password'}
+                value={newPassword}
+                onChange={handleNewPasswordChange}
+                placeholder="أدخل كلمة المرور الجديدة (8 أحرف على الأقل)"
+                disabled={setPasswordLoading}
+                className="w-full h-11 pr-10 pl-11 rounded-xl border border-slate-200 bg-[#F8FAFC] text-sm text-[#172B45] focus:bg-white focus:outline-none focus:border-[#2878C8] focus:ring-2 focus:ring-[#2878C8]/15 transition-all disabled:opacity-50 disabled:cursor-not-allowed"
+                autoComplete="new-password"
+              />
+              <button
+                type="button"
+                onClick={() => setShowNewPassword((v) => !v)}
+                disabled={setPasswordLoading}
+                className="absolute left-3 top-1/2 -translate-y-1/2 text-[#748399] hover:text-[#172B45] p-3 disabled:opacity-50 disabled:cursor-not-allowed min-w-[44px] min-h-[44px] flex items-center justify-center"
+                aria-label={showNewPassword ? 'إخفاء كلمة المرور' : 'إظهار كلمة المرور'}
+                aria-pressed={showNewPassword}
+              >
+                {showNewPassword ? <EyeOff className="w-5 h-5" /> : <Eye className="w-5 h-5" />}
+              </button>
             </div>
-            <button
-              type="button"
-              onClick={() => navigator.clipboard.writeText(generateTemporaryPassword(12))}
-              className="text-xs text-[#2878C8] hover:underline"
-            >
-              نسخ
-            </button>
           </div>
 
-          <div className="p-3 rounded-xl bg-[#FDF2F2] border border-[#DC5555]/25 text-[#DC5555] text-xs font-semibold flex items-start gap-2">
-            <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
-            <span>
-              <strong>تنبيه:</strong> كلمة المرور المؤقتة تظهر مرة واحدة فقط. تأكد من توصيلها للمستخدم بأمان.
-            </span>
+          {/* Confirm Password */}
+          <div>
+            <label htmlFor="confirm-password" className="block text-sm font-semibold text-[#172B45] mb-1.5">
+              تأكيد كلمة المرور الجديدة
+            </label>
+            <div className="relative">
+              <Lock className="w-4 h-4 text-[#748399] absolute right-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                id="confirm-password"
+                type={showConfirmPassword ? 'text' : 'password'}
+                value={confirmPassword}
+                onChange={(e) => setConfirmPassword(e.target.value)}
+                placeholder="أعد إدخال كلمة المرور الجديدة"
+                disabled={setPasswordLoading}
+                className="w-full h-11 pr-10 pl-11 rounded-xl border border-slate-200 bg-[#F8FAFC] text-sm text-[#172B45] focus:bg-white focus:outline-none focus:border-[#2878C8] focus:ring-2 focus:ring-[#2878C8]/15 transition-all disabled:opacity-50 disabled:cursor-not-allowed"
+                autoComplete="new-password"
+              />
+              <button
+                type="button"
+                onClick={() => setShowConfirmPassword((v) => !v)}
+                disabled={setPasswordLoading}
+                className="absolute left-3 top-1/2 -translate-y-1/2 text-[#748399] hover:text-[#172B45] p-3 disabled:opacity-50 disabled:cursor-not-allowed min-w-[44px] min-h-[44px] flex items-center justify-center"
+                aria-label={showConfirmPassword ? 'إخفاء كلمة المرور' : 'إظهار كلمة المرور'}
+                aria-pressed={showConfirmPassword}
+              >
+                {showConfirmPassword ? <EyeOff className="w-5 h-5" /> : <Eye className="w-5 h-5" />}
+              </button>
+            </div>
+            {confirmPassword && newPassword !== confirmPassword && (
+              <p className="mt-1.5 text-[10px] text-[#DC5555] flex items-center gap-1">
+                <AlertCircle className="w-3 h-3" />
+                كلمتا المرور غير متطابقتين
+              </p>
+            )}
           </div>
+
+          {/* Security Note */}
+          <div className="p-3 rounded-xl bg-[#EAF3FC] border border-[#4A90D9]/30 flex items-start gap-2">
+            <ShieldCheck className="w-4 h-4 text-[#123B70] shrink-0 mt-0.5" />
+            <div className="text-xs text-[#123B70] leading-relaxed">
+              <span className="font-semibold">نصيحة أمنية:</span> استخدم كلمة مرور فريدة لا تستخدمها في حسابات أخرى. اجعلها 12 حرفاً على الأقل مع خلط الأحرف والأرقام والرموز.
+            </div>
+          </div>
+
+          {setPasswordError && (
+            <div className="p-3 rounded-xl bg-[#DC5555]/10 text-[#DC5555] text-xs font-semibold flex items-center gap-2">
+              <AlertCircle className="w-4 h-4 shrink-0" />
+              <span>{setPasswordError}</span>
+            </div>
+          )}
 
           <div className="pt-2 flex justify-end gap-2.5">
             <button
               type="button"
-              onClick={() => { setResetPasswordModalOpen(false); setResettingUser(null); }}
-              disabled={resetPasswordLoading}
+              onClick={() => { setSetPasswordModalOpen(false); setSettingPasswordUser(null); }}
+              disabled={setPasswordLoading}
               className="h-10 px-4 rounded-xl bg-slate-100 text-sm font-semibold text-[#172B45] disabled:opacity-50 cursor-pointer"
             >
               إلغاء
             </button>
             <button
               type="button"
-              onClick={async () => {
-                if (!resettingUser) return;
-                setResetPasswordLoading(true);
-                const tempPassword = generateTemporaryPassword(12);
-                const result = await adminResetPassword('', resettingUser.id, { temporaryPassword: tempPassword });
-                setResetPasswordLoading(false);
-                if (result.ok) {
-                  alert(`تم إعادة تعيين كلمة المرور بنجاح!\n\nكلمة المرور المؤقتة: ${tempPassword}\n\nيرجى توصيلها للمستخدم بأمان.`);
-                  setResetPasswordModalOpen(false);
-                  setResettingUser(null);
-                } else {
-                  alert(`فشل إعادة التعيين: ${result.error}`);
-                }
-              }}
-              disabled={resetPasswordLoading}
-              className="h-10 px-5 rounded-xl bg-[#DC5555] hover:bg-[#b91c1c] text-sm font-semibold text-white disabled:opacity-50 disabled:cursor-not-allowed transition-colors cursor-pointer"
+              onClick={handleSetPassword}
+              disabled={setPasswordLoading}
+              className="h-10 px-5 rounded-xl bg-[#2878C8] hover:bg-[#123B70] text-sm font-semibold text-white disabled:opacity-50 disabled:cursor-not-allowed transition-colors cursor-pointer"
             >
-              {resetPasswordLoading ? (
+              {setPasswordLoading ? (
                 <>
                   <Loader2 className="w-4 h-4 animate-spin" />
-                  <span>جاري إعادة التعيين...</span>
+                  <span>جاري التعيين...</span>
                 </>
               ) : (
-                <>
-                  <Key className="w-4 h-4" />
-                  <span>إعادة تعيين وإنشاء كلمة مرور مؤقتة</span>
-                </>
+                <span>تعيين كلمة المرور</span>
               )}
             </button>
           </div>
         </div>
       </Modal>
+
+      {/* Action Loading Overlay */}
+      {actionLoading && (
+        <div
+          className="fixed inset-0 z-[200] flex items-center justify-center p-4 bg-black/60 backdrop-blur-[8px]"
+          role="alert"
+          aria-live="assertive"
+          aria-modal="true"
+        >
+          <div className="w-full max-w-sm bg-white rounded-2xl shadow-2xl border border-slate-200 p-8 text-center animate-fade-in-scale">
+            <div className="w-14 h-14 mx-auto mb-4 rounded-full bg-[#EAF3FC] flex items-center justify-center">
+              <Loader2 className="w-7 h-7 text-[#2878C8] animate-spin" />
+            </div>
+            <h2 className="text-lg font-bold text-[#172B45] mb-2">
+              {actionLoading.action === 'disable' ? 'جاري تعطيل الحساب...' : 'جاري تفعيل الحساب...'}
+            </h2>
+            <p className="text-sm text-[#748399]">يرجى الانتظار، تتم العملية الآن</p>
+          </div>
+          <style>{`
+            @keyframes fade-in-scale {
+              from { opacity: 0; transform: scale(0.95); }
+              to { opacity: 1; transform: scale(1); }
+            }
+            .animate-fade-in-scale { animation: fade-in-scale 0.2s ease-out forwards; }
+          `}</style>
+        </div>
+      )}
     </div>
   );
 }

@@ -79,6 +79,8 @@ export function ExpensesPage({
   const [notes, setNotes] = useState('');
   const [formError, setFormError] = useState('');
 
+  const isGroupLeader = currentUser.role === 'رئيس المجموعة';
+
   // Real total fund revenue & expenses computed from cash transactions
   const totalRevenue = useMemo(
     () => fromHalalas(payments.reduce((acc, p) => acc + toHalalas(p.amount), 0)),
@@ -107,6 +109,10 @@ export function ExpensesPage({
   const filteredExpenses = useMemo(() => {
     const q = search.trim().toLowerCase();
     const list = expenses.filter((e) => {
+      // Group leaders should not see expenses
+      if (isGroupLeader) {
+        return false;
+      }
       const matchSearch =
         !q ||
         e.title.toLowerCase().includes(q) ||
